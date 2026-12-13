@@ -10,7 +10,7 @@ when a port is closed and quickly reopened. This script opens each port once.
 If a port fails with "Input/output error", replug that leader's USB cable.
 
 Run on the Jetson with the station's leader-reader environment, e.g.
-  ~/star102-probe-venv/bin/python leader_check.py --seconds 20
+  ~/star102-probe-venv/bin/python check_leaders.py --seconds 20
 """
 import argparse, contextlib, glob, math, os, sys, time
 from pathlib import Path

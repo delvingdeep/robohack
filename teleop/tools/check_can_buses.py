@@ -7,7 +7,7 @@ frame is acknowledged, tx_packets increases; if nothing is powered (or the
 adapter is stalled), tx_errors increases instead.
 
 Arms are identified by CANable USB serial, the same way the station does.
-Run on the Jetson: python3 can_ack_check.py
+Run on the Jetson: python3 check_can_buses.py
 """
 import glob, os, socket, struct, subprocess, time
 

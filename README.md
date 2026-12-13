@@ -2,7 +2,7 @@
 
 Track 2 industrial tasks on the bimanual YAM station.
 
-- [Teleop data collection on the Jetson](jetson/README.md): STAR102 leaders → YAM followers, with camera and state logging.
+- [Teleop data collection](teleop/README.md): STAR102 leaders → YAM followers, with camera and state logging.
 
 ## Live station viewer (read-only)
 

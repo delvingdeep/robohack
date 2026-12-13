@@ -5,11 +5,11 @@
 #   logging: episode_logger.py (this folder), read-only, 3 cameras + follower state
 # Ctrl-C ends both. The arms hold position afterwards (no torque-off).
 #
-# Usage: ./collect.sh "task description" [seconds=120] [camera_hz=10]
+# Usage: ./collect_episode.sh "task description" [seconds=120] [camera_hz=10]
 # Env overrides: STATION_REPO (default ~/blupe-evals), LEROBOT_PY (default the lelab-py312 env),
 #                EPISODES_DIR (default ./episodes next to this script)
 set -u
-TASK=${1:?usage: collect.sh "task" [seconds] [camera_hz]}
+TASK=${1:?usage: collect_episode.sh "task" [seconds] [camera_hz]}
 SECS=${2:-120}
 HZ=${3:-10}
 HERE=$(cd "$(dirname "$0")" && pwd)
