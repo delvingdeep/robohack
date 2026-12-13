@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>YAM station · live sensors</title>
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --ink:#e6e8ec; --dim:#8b92a1;
+          --ok:#3ecf8e; --warn:#f5b041; --bad:#ef5350; --left:#5aa9ff; --right:#ff8a5b; }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:13px/1.4 -apple-system, system-ui, sans-serif }
+  header { display:flex; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line) }
+  header h1 { font-size:15px; margin:0; font-weight:600 }
+  .pill { padding:2px 8px; border-radius:10px; background:var(--line); font-size:12px }
+  .pill.ok { background:#16392b; color:var(--ok) } .pill.bad { background:#3d1a1a; color:var(--bad) }
+  .pill.warn { background:#3d311a; color:var(--warn) }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 420px; gap:12px; padding:12px }
+  .cams { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:10px; align-content:start }
+  .tile { background:var(--panel); border:1px solid var(--line); border-radius:8px; overflow:hidden }
+  .tile .hd { display:flex; justify-content:space-between; padding:6px 10px; color:var(--dim); font-size:12px }
+  .tile img { width:100%; aspect-ratio:16/9; object-fit:contain; background:#000; display:block }
+  .side { display:flex; flex-direction:column; gap:12px }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:10px 12px }
+  .card h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:0 0 8px }
+  .kv { display:grid; grid-template-columns: 1fr auto; gap:3px 10px }
+  .kv span:nth-child(odd) { color:var(--dim) }
+  .joint { display:grid; grid-template-columns: 64px 1fr 62px; gap:8px; align-items:center; margin:3px 0 }
+  .bar { position:relative; height:8px; background:#0b0d11; border-radius:4px }
+  .bar i { position:absolute; top:-2px; width:3px; height:12px; border-radius:2px }
+  .bar b { position:absolute; top:-2px; width:1px; height:12px; background:var(--dim); opacity:.6 }
+  .num { text-align:right; font-variant-numeric:tabular-nums }
+  canvas { width:100%; height:120px; display:block }
+  .legend { display:flex; gap:12px; color:var(--dim); font-size:11px; margin-top:4px }
+  .err { color:var(--bad) }
+  .ee { display:grid; grid-template-columns: 92px 1fr 1fr; gap:3px 10px; font-variant-numeric:tabular-nums }
+  .ee .h { color:var(--dim); font-size:11px }
+  .ee .l { color:var(--left) } .ee .r { color:var(--right) }
+  label { color:var(--dim) } input[type=range] { width:110px; vertical-align:middle }
+</style>
+</head>
+<body>
+<header>
+  <h1>YAM station · live sensors</h1>
+  <span id="mode" class="pill">connecting…</span>
+  <span id="torque" class="pill">torque ?</span>
+  <span id="link" class="pill">status ?</span>
+  <span style="flex:1"></span>
+  <span class="pill">read-only: no commands are sent</span>
+</header>
+<main>
+  <section class="cams" id="cams"></section>
+  <section class="side">
+    <div class="card"><h2>Left arm</h2><div id="jl"></div></div>
+    <div class="card"><h2>Right arm</h2><div id="jr"></div></div>
+    <div class="card"><h2>End effector · base_link frame</h2>
+      <div class="ee" id="ee"></div>
+      <canvas id="map" style="height:220px;margin-top:8px"></canvas>
+      <div class="legend"><span>top-down · x forward ↑ · y left ←</span><span>boxes = safety workspace</span><span>trail = last 30 s</span></div>
+    </div>
+    <div class="card"><h2>Joint history (rad, last 30 s)</h2>
+      <canvas id="hist"></canvas>
+      <div class="legend"><span style="color:var(--left)">— left</span><span style="color:var(--right)">— right</span><span>shade = joint index</span></div>
+    </div>
+    <div class="card"><h2>Safety</h2><div class="kv" id="safety"></div></div>
+    <div class="card"><h2>Last episode</h2><div class="kv" id="episode"></div></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const fmt = v => (typeof v === "number" ? v.toFixed(3) : String(v));
+const HIST_S = 30, POLL_MS = 200;
+const history = [];  // {t, joints[12]}
+
+async function setupCams() {
+  const cfg = await (await fetch("/api/config")).json();
+  for (const [id, label] of Object.entries(cfg)) {
+    const t = document.createElement("div");
+    t.className = "tile";
+    t.innerHTML = `<div class="hd"><span>${label} · /dev/video${id}</span><span id="cs${id}">…</span></div>
+                   <img id="ci${id}" alt="${label}">`;
+    $("cams").appendChild(t);
+    const img = $("ci" + id);
+    img.onerror = () => { img.dataset.broken = "1"; };
+    loadStream(id);
+  }
+  const d = document.createElement("div");
+  d.className = "tile";
+  d.innerHTML = `<div class="hd"><span>Top depth (m) ·
+      <label>near <input id="near" type="range" min="0.05" max="1" step="0.05" value="0.15"></label>
+      <label>far <input id="far" type="range" min="0.3" max="3" step="0.1" value="1.5"></label>
+      <span id="range">0.15–1.5</span></span><span id="ds">…</span></div><img id="depth" alt="depth">`;
+  $("cams").appendChild(d);
+  depthLoop();
+}
+
+async function depthLoop() {
+  const near = $("near").value, far = $("far").value;
+  $("range").textContent = `${near}–${far}`;
+  const t0 = performance.now();
+  try {
+    const r = await fetch(`/depth/16.png?near=${near}&far=${far}`);
+    if (!r.ok) throw new Error((await r.json()).error);
+    const url = URL.createObjectURL(await r.blob());
+    const img = $("depth"); const old = img.src; img.src = url; if (old) URL.revokeObjectURL(old);
+    $("ds").textContent = `${Math.round(performance.now() - t0)} ms`;
+  } catch (e) { $("ds").innerHTML = `<span class="err">${e.message}</span>`; }
+  setTimeout(depthLoop, 500);
+}
+
+// An MJPEG <img> never retries on its own. A stream that failed to start, or whose camera went
+// stale (the proxy ends the stream after a 5 s read stall), is marked broken and reloaded once
+// the relay reports the camera fresh again.
+function loadStream(id) {
+  const img = $("ci" + id); if (!img) return;
+  delete img.dataset.broken;
+  img.src = `/cam/${id}?t=${Date.now()}`;
+}
+
+async function camStatus() {
+  try {
+    const cams = await (await fetch("/api/cameras")).json();
+    for (const [id, c] of Object.entries(cams)) {
+      const el = $("cs" + id), img = $("ci" + id); if (!el) continue;
+      const age = typeof c.frame_age_s === "number" ? c.frame_age_s : null;
+      if (c.fresh) {
+        el.innerHTML = `<span style="color:var(--ok)">live · ${age === null ? "?" : age.toFixed(2)} s</span>`;
+        if (img && img.dataset.broken) loadStream(id);
+      } else {
+        el.innerHTML = `<span class="err">${c.error || "stale"}${age === null ? "" : ` · ${Math.round(age)} s`}</span>`;
+        if (img) img.dataset.broken = "1";
+      }
+    }
+  } catch {}
+  setTimeout(camStatus, 2000);
+}
+
+function renderArm(el, names, q, lo, hi, color) {
+  el.innerHTML = names.map((n, i) => {
+    const span = hi[i] - lo[i], p = span > 0 ? (q[i] - lo[i]) / span * 100 : 50;
+    const z = span > 0 ? (0 - lo[i]) / span * 100 : 50;
+    const near = Math.min(q[i] - lo[i], hi[i] - q[i]) < 0.1;
+    return `<div class="joint"><span>${n}</span>
+      <div class="bar" title="${lo[i].toFixed(2)} … ${hi[i].toFixed(2)} rad">
+        <b style="left:${z}%"></b><i style="left:calc(${p}% - 1px);background:${near ? "var(--bad)" : color}"></i></div>
+      <span class="num">${q[i].toFixed(3)}</span></div>`;
+  }).join("");
+}
+
+function drawHistory() {
+  const c = $("hist"), dpr = devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr);
+  const W = c.clientWidth, H = c.clientHeight;
+  if (history.length < 2) return;
+  const now = history[history.length - 1].t;
+  let mn = Infinity, mx = -Infinity;
+  for (const h of history) for (const v of h.joints) { mn = Math.min(mn, v); mx = Math.max(mx, v); }
+  if (mx - mn < 0.2) { const m = (mx + mn) / 2; mn = m - 0.1; mx = m + 0.1; }
+  const X = t => W - (now - t) / (HIST_S * 1000) * W, Y = v => H - 4 - (v - mn) / (mx - mn) * (H - 8);
+  g.strokeStyle = "#2a2f3a"; g.beginPath(); g.moveTo(0, Y(0)); g.lineTo(W, Y(0)); g.stroke();
+  const n = history[0].joints.length, half = n / 2;
+  for (let j = 0; j < n; j++) {
+    const base = j < half ? [90, 169, 255] : [255, 138, 91], k = 0.45 + 0.55 * ((j % half) / (half - 1 || 1));
+    g.strokeStyle = `rgba(${base.map(x => Math.round(x * k)).join(",")},0.95)`; g.lineWidth = 1.2;
+    g.beginPath();
+    history.forEach((h, i) => (i ? g.lineTo : g.moveTo).call(g, X(h.t), Y(h.joints[j])));
+    g.stroke();
+  }
+}
+
+let WS = null;
+fetch("/api/workspace").then(r => r.json()).then(w => WS = w);
+const eeTrail = [];  // {t, left:[x,y,z], right:[x,y,z]}
+
+function renderEE(ee) {
+  const L = ee.left, R = ee.right, mm = v => (v * 1000).toFixed(1), dg = v => (v * 180 / Math.PI).toFixed(1);
+  const marg = a => { const m = Math.min(...a.workspace_margin_m);
+    const c = m < 0 ? "var(--bad)" : m < 0.03 ? "var(--warn)" : "var(--ok)"; return `<span style="color:${c}">${mm(m)} mm</span>`; };
+  const row = (k, f) => `<span class="h">${k}</span><span>${f(L)}</span><span>${f(R)}</span>`;
+  $("ee").innerHTML = `<span></span><span class="l">left</span><span class="r">right</span>` +
+    row("x / y / z mm", a => a.pos_m.map(mm).join(" / ")) +
+    row("roll/pitch/yaw°", a => a.rpy_rad.map(dg).join(" / ")) +
+    row("tilt from down", a => a.tilt_from_down_deg.toFixed(1) + "°") +
+    row("above table", a => mm(a.height_above_table_m) + " mm") +
+    row("box margin", marg);
+}
+
+function drawMap() {
+  const c = $("map"), dpr = devicePixelRatio || 1;
+  c.width = c.clientWidth * dpr; c.height = c.clientHeight * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr);
+  const W = c.clientWidth, H = c.clientHeight;
+  // view: y in [-1.15, 1.15] horizontally (left on the left), x in [-0.1, 0.9] vertically (forward up)
+  const s = Math.min(W / 2.3, H / 1.0), cx = W / 2, by = H - 0.1 * s;
+  const P = (x, y) => [cx - y * s, by - x * s];
+  g.strokeStyle = "#2a2f3a"; g.lineWidth = 1;
+  for (let x = 0; x <= 0.9; x += 0.1) { const [a, b] = P(x, -1.15), [d, e] = P(x, 1.15); g.beginPath(); g.moveTo(a, b); g.lineTo(d, e); g.stroke(); }
+  const col = { left: [90, 169, 255], right: [255, 138, 91] };
+  if (WS) for (const arm of ["left", "right"]) {
+    const [[x0, x1], [y0, y1]] = WS.boxes[arm], [a, b] = P(x1, y1), [d, e] = P(x0, y0);
+    g.strokeStyle = `rgba(${col[arm]},0.55)`; g.setLineDash([4, 4]); g.strokeRect(a, b, d - a, e - b); g.setLineDash([]);
+  }
+  for (const [arm, y] of [["left", 0.35], ["right", -0.35]]) {  // arm bases
+    const [a, b] = P(0, y); g.fillStyle = `rgb(${col[arm]})`; g.fillRect(a - 5, b - 5, 10, 10);
+  }
+  for (const arm of ["left", "right"]) {
+    g.strokeStyle = `rgba(${col[arm]},0.8)`; g.lineWidth = 1.5; g.beginPath();
+    eeTrail.forEach((h, i) => { const [a, b] = P(h[arm][0], h[arm][1]); i ? g.lineTo(a, b) : g.moveTo(a, b); });
+    g.stroke();
+    const last = eeTrail[eeTrail.length - 1]; if (!last) continue;
+    const [a, b] = P(last[arm][0], last[arm][1]);
+    g.fillStyle = `rgb(${col[arm]})`; g.beginPath(); g.arc(a, b, 5, 0, 7); g.fill();
+    g.fillStyle = "#e6e8ec"; g.font = "11px system-ui"; g.fillText(`z ${(last[arm][2] * 1000).toFixed(0)} mm`, a + 8, b - 6);
+  }
+}
+
+function pill(el, text, cls) { el.textContent = text; el.className = "pill " + (cls || ""); }
+
+async function poll() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    if (s.error) throw new Error(s.error);
+    const n = s.joints.length, half = n / 2;
+    const names = (s.dataset && s.dataset.joint_names) || s.joints.map((_, i) => "j" + i);
+    const short = names.map(x => x.replace(/^(left|right)_joint_/, "j"));
+    renderArm($("jl"), short.slice(0, half), s.joints.slice(0, half), s.lower.slice(0, half), s.upper.slice(0, half), "var(--left)");
+    renderArm($("jr"), short.slice(half), s.joints.slice(half), s.lower.slice(half), s.upper.slice(half), "var(--right)");
+    const now = performance.now();
+    history.push({ t: now, joints: s.joints.slice() });
+    while (history.length && now - history[0].t > HIST_S * 1000) history.shift();
+    drawHistory();
+    if (s.ee) {
+      renderEE(s.ee);
+      eeTrail.push({ t: now, left: s.ee.left.pos_m, right: s.ee.right.pos_m });
+      while (eeTrail.length && now - eeTrail[0].t > HIST_S * 1000) eeTrail.shift();
+      drawMap();
+    } else if (s.ee_error) $("ee").innerHTML = `<span class="err">${s.ee_error}</span>`;
+
+    pill($("mode"), `mode ${s.mode} · ${s.policy_phase || ""}`, s.mode === "DISABLED" ? "warn" : "ok");
+    const sf = s.safety || {};
+    pill($("torque"), sf.drives_enabled ? "torque ON" : "torque off", sf.drives_enabled ? "bad" : "ok");
+    pill($("link"), "status live", "ok");
+    $("safety").innerHTML = Object.entries({
+      ...sf, adapter_fault: s.adapter_fault, contact_count: sf.contact_count,
+      left_gripper: s.left_gripper, right_gripper: s.right_gripper, event: s.event,
+      vertical_travel_m: (s.vertical_travel_m || []).map(v => v.toFixed(3)).join(", "),
+    }).map(([k, v]) => `<span>${k}</span><span>${v === null || v === undefined ? "–" : fmt(v)}</span>`).join("");
+    const d = s.dataset || {};
+    $("episode").innerHTML = Object.entries({
+      task: d.task, outcome: d.outcome, status: d.status, rows: `${d.valid_rows}/${d.rows} valid`,
+      fps: d.fps, cameras: d.camera_devices ? Object.entries(d.camera_devices).map(([k, v]) => `${k}=${v}`).join(" ") : "–",
+      episode_id: d.episode_id,
+    }).map(([k, v]) => `<span>${k}</span><span>${v ?? "–"}</span>`).join("");
+  } catch (e) {
+    pill($("link"), "status unreachable", "bad");
+  }
+  setTimeout(poll, POLL_MS);
+}
+
+setupCams(); camStatus(); poll();
+</script>
+</body>
+</html>
