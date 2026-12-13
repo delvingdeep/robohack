@@ -9,9 +9,11 @@ here runs **on the station's Jetson**.
 | Path | Purpose |
 |---|---|
 | `collect_episode.sh` | Records one episode: leader → follower control plus camera and state logging |
+| `follow_direct.py` | Our 30 Hz direct-follow control client (default control mode) |
 | `episode_logger.py` | Read-only logger: 3 camera JPEGs + follower state at a fixed rate |
 | `tools/check_can_buses.py` | Checks that each follower arm's CAN bus has powered motors (one-frame ACK test) |
 | `tools/watch_followers.py` | Live follower joint angles (read-only), for lining the arms up with the leaders' zero pose |
+| `tools/clear_fault.py` | Clears a latched bridge fault so a new session can start |
 | `tools/check_leaders.py` | Opens each leader port once and shows which leader moves (left/right check) |
 | `config/camera_top_rgb_only.conf` | Temporary camera relay drop-in: top camera without depth, for fresher frames |
 
@@ -72,11 +74,24 @@ its own. If the logger is slow or crashes, control is unaffected.
 ## Collect an episode
 
 ```bash
-./collect_episode.sh "sort industrial parts into bins" 60 10
+./collect_episode.sh "sort industrial parts into bins" 60 10            # direct mode (default)
+./collect_episode.sh "sort industrial parts into bins" 60 10 capped     # 20 deg/s capped mode
 ```
 
-The arguments are the **task description**, the **length in seconds** (up to 290)
-and the **camera rate in Hz** (1–15). The script loads for about 25 seconds,
+**Control modes.** `direct` (default) runs `follow_direct.py`: the bridge's direct-follow
+mode at 30 Hz with no 20°/s speed cap, the same mode the station's ABC attended recorder
+uses. Joint limits, workspace projection, swept collision checks, the 15° tracking-error
+stop and leader/feedback expiry all stay on. The arm moves as fast as your hand, so move
+smoothly. `capped` runs the station's `record_star102_lerobot.py --no-cameras` (~12 Hz,
+20°/s cap, noticeably laggy). Don't mix modes within one task's dataset.
+
+Don't record from the bridge web page's **Record + engage** button. It captures cameras
+inside the control loop (~9.6 Hz), drops most frames, and often stops with
+`Leader target expired before dispatch`.
+
+The arguments are the **task description**, the **length in seconds** (up to 290 in
+capped mode, 600 in direct), the **camera rate in Hz** (1–15) and the **mode** (`direct`
+or `capped`). The script loads for about 25 seconds,
 counting up, then prints:
 
 ```
@@ -100,7 +115,8 @@ description in lowercase with spaces as underscores (for example `episodes/press
 
 | Path | Contents |
 |---|---|
-| `control/` | LeRobot dataset, 20 Hz target (~12 Hz achieved on this Jetson): `observation.state` (follower) and `action` (accepted motor command), 14 values each (left joints 1–6, right joints 1–6, left gripper, right gripper; radians, grippers 0 = closed to 1 = open), plus `observation.elapsed_s` and `task` |
+| `control/` (direct mode) | `control.jsonl` at 30 Hz: one row per tick with `t` (Jetson monotonic), `observation` and `action` (14 named values each), plus `provenance.json` and the `teleop_session.json` receipt |
+| `control/` (capped mode) | LeRobot dataset, 20 Hz target (~12 Hz achieved on this Jetson): `observation.state` (follower) and `action` (accepted motor command), 14 values each (left joints 1–6, right joints 1–6, left gripper, right gripper; radians, grippers 0 = closed to 1 = open), plus `observation.elapsed_s` and `task` |
 | `control/teleop_session.json` | Run receipt: outcome, control_fps, max control interval, errors |
 | `log/cams/<top,left,right>/*.jpg` | Original camera JPEGs at the logger rate |
 | `log/cams.jsonl` | One row per image: save time, role, file, `capture_monotonic`, relay sequence |
@@ -114,7 +130,10 @@ training.
 
 ## Known issues
 
-- **The control rate is ~12 Hz, not 20.** The longest gap between commands seen
+- **After any stop, the bridge latches the fault** and refuses new sessions. Run
+  `python3 tools/clear_fault.py`. If the fault says an arm is outside its workspace, Park
+  at zero first.
+- **Capped mode's control rate is ~12 Hz, not 20.** The longest gap between commands seen
   so far is 237 ms, close to the bridge's 250 ms stall limit. If runs stop with
   `LeRobot input stalled`, lower the camera rate (`5`) to reduce load.
 - **CH340 leader adapters freeze when a port is reopened.** The kernel logs
