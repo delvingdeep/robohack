@@ -9,6 +9,9 @@ here runs **on the station's Jetson**.
 | Path | Purpose |
 |---|---|
 | `collect_episode.sh` | Records one episode: leader → follower control plus camera and state logging |
+| `start_bridge.sh` | (Re)starts the bridge: `smooth` (leader read ~40–50 Hz) or `normal` (stock ~20 Hz). Refuses while the arms are powered |
+| `smooth/sitecustomize.py` | Smooth-mode startup hook: shortens the leader reader's wait between reads. No station files are changed |
+| `tools/quiet_station.sh` | Pauses or resumes the HD video stream and observer camera to free CPU |
 | `control_panel.py` | Web page (port 8130): **Go to zero, keep power on**, Park at zero + power off, Clear fault, live joint angles |
 | `follow_direct.py` | Our 30 Hz direct-follow control client (default control mode) |
 | `episode_logger.py` | Read-only logger: 3 camera JPEGs + follower state at a fixed rate |
@@ -88,6 +91,20 @@ Forward port 8130 to your laptop and open http://localhost:8130. Between episode
 - **Clear fault**: clears a latched bridge fault.
 
 There's no software stop for a move in progress: keep someone at the emergency stop.
+
+## Smooth mode (recommended)
+
+With the stock bridge, the leaders are read ~20 times a second, but commands go out ~27 times a
+second. A third to half of the commands repeat the last target and then jump, which feels like a
+staircase. Smooth mode reads the leaders back to back (~40–50 Hz):
+
+1. Park the arms: **Park at zero + power off** on the control panel (port 8130).
+2. Run `./start_bridge.sh smooth`. It prints the measured leader read rate.
+   If it says the leaders aren't being read, replug both leader USB cables and rerun.
+3. Optional, frees ~1.3 CPU cores: `tools/quiet_station.sh stop` (`start` to resume).
+
+`./start_bridge.sh normal` goes back to stock behavior. Episodes recorded in different modes move
+differently; keep one mode per dataset if you can.
 
 ## Collect an episode
 
