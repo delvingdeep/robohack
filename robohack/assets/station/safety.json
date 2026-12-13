@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "frame": "yam_bimanual/base_link",
+  "tcp_links": {
+    "left": "left_grasp",
+    "right": "right_grasp"
+  },
+  "rest_tip_m": {
+    "left": [
+      0.246831991,
+      0.356375806,
+      0.147328535
+    ],
+    "right": [
+      0.246831991,
+      -0.343624194,
+      0.147328535
+    ]
+  },
+  "table_z_m": -0.16,
+  "workspace_m": {
+    "forward": 0.5,
+    "backward": 0.1,
+    "outward": 0.2,
+    "inward": 0.5,
+    "up": 0.4,
+    "down": 0.16,
+    "minimum_table_clearance": 0.1
+  },
+  "joint_lower_rad": [
+    -2.61799,
+    0.019936210987116516,
+    -0.0414056703940208,
+    -1.633976732740457,
+    -1.5997620758713562,
+    -2.0944,
+    -2.61799,
+    0.00373556712148608,
+    -0.0322637872647877,
+    -1.5306984343835146,
+    -1.5730774796246962,
+    -2.0944
+  ],
+  "joint_upper_rad": [
+    3.05433,
+    3.6699362109871165,
+    3.623784329605979,
+    1.5076232672595429,
+    1.5418379241286437,
+    2.0944,
+    3.05433,
+    3.653735567121486,
+    3.6329262127352124,
+    1.6109015656164853,
+    1.5685225203753037,
+    2.0944
+  ],
+  "start_limit_tolerance_rad": 0.005,
+  "max_adjacent_delta_rad": 0.06,
+  "max_joint_velocity_rad_s": 0.35,
+  "sweep_resolution_rad": 0.01,
+  "max_waypoints": 600,
+  "collision_required": true,
+  "source": "workspace and motion limits from the Jetson's blupe_controller runtime/config/yam_hardware_safety.json (2026-12-13); joint limits are in the native-calibrated convention used by model.xml"
+}
