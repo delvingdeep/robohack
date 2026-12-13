@@ -11,6 +11,7 @@ here runs **on the station's Jetson**.
 | `collect_episode.sh` | Records one episode: leader → follower control plus camera and state logging |
 | `episode_logger.py` | Read-only logger: 3 camera JPEGs + follower state at a fixed rate |
 | `tools/check_can_buses.py` | Checks that each follower arm's CAN bus has powered motors (one-frame ACK test) |
+| `tools/watch_followers.py` | Live follower joint angles (read-only), for lining the arms up with the leaders' zero pose |
 | `tools/check_leaders.py` | Opens each leader port once and shows which leader moves (left/right check) |
 | `config/camera_top_rgb_only.conf` | Temporary camera relay drop-in: top camera without depth, for fresher frames |
 
