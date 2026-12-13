@@ -94,7 +94,8 @@ and camera counts.
 
 ## Episode format
 
-Each episode is saved to `episodes/ep_<date_time>/`:
+Each episode is saved to `episodes/<task>/ep_<date_time>/`, where `<task>` is the task
+description in lowercase with spaces as underscores (for example `episodes/press_the_red_button/`):
 
 | Path | Contents |
 |---|---|
@@ -104,7 +105,7 @@ Each episode is saved to `episodes/ep_<date_time>/`:
 | `log/cams.jsonl` | One row per image: save time, role, file, `capture_monotonic`, relay sequence |
 | `log/state.jsonl` | Follower joints, grippers and drive state from the bridge's `status` |
 | `log/meta.json` | Task, rate, start and end, counts, errors |
-| `ep_<date_time>.logger.txt` | Logger progress output |
+| `<task>/ep_<date_time>.logger.txt` | Logger progress output |
 
 `log/` timestamps are `time.monotonic()` on the Jetson, the same clock as the
 camera relay's `X-Capture-Monotonic`. Merge by timestamp when converting for

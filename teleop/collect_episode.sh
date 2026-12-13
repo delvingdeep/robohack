@@ -16,8 +16,11 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 STATION_REPO=${STATION_REPO:-$HOME/blupe-evals}
 LEROBOT_PY=${LEROBOT_PY:-$HOME/miniforge3/envs/lelab-py312/bin/python}
 EPISODES_DIR=${EPISODES_DIR:-$HERE/episodes}
-EP=$EPISODES_DIR/ep_$(date +%Y%m%d_%H%M%S)
-mkdir -p "$EPISODES_DIR"
+# Group episodes by task: "press the red button" -> episodes/press_the_red_button/ep_<date_time>
+SLUG=$(printf '%s' "$TASK" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '_' | sed 's/^_*//; s/_*$//' | cut -c1-60)
+TASK_DIR=$EPISODES_DIR/${SLUG:-untitled}
+EP=$TASK_DIR/ep_$(date +%Y%m%d_%H%M%S)
+mkdir -p "$TASK_DIR"
 echo "Episode: $EP"
 echo "Loading control (~25 s). Wait for '>>> READY' before moving the leaders. Ctrl-C to stop."
 
