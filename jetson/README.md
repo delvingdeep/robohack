@@ -56,8 +56,9 @@ ssh -t <user>@<jetson-host> '~/yash-collect/collect.sh "pick up the orange block
 ```
 
 The arguments are the task description, the length in seconds (up to 290) and
-the camera rate in Hz (1–15). It loads for about 25 seconds, then the arms
-follow the leaders. Ctrl-C ends the episode, and the arms hold their position.
+the camera rate in Hz (1–15). It loads for about 25 seconds with a counter,
+then prints `>>> READY: arms are following the leaders`. Only then move the
+leaders. At the end it prints the control rate and the camera counts. Ctrl-C ends the episode, and the arms hold their position.
 Pose the leaders like the arms before each run, and keep someone at the
 emergency stop.
 
