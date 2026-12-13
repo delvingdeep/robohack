@@ -1,0 +1,14 @@
+[project]
+name = "robohack"
+version = "0.1.0"
+description = "Track 2 industrial tasks on YAM arms"
+requires-python = ">=3.10"
+dependencies = [
+    "mujoco>=3.17.0",
+    "numpy>=1.26",
+    "pillow>=10",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
