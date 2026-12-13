@@ -2,3 +2,8 @@
 __pycache__/
 data/
 *.npz
+
+# Simulator: fetched i2rt meshes and generated textures (python -m robohack.sim.fetch_meshes)
+robohack/assets/yam/
+robohack/assets/sim_textures/
+MUJOCO_LOG.TXT
