@@ -104,6 +104,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._stream(path.split("/")[2])
             if path.startswith("/depth/"):
                 cam = path.split("/")[2].removesuffix(".png")
+                if cam not in CAMERAS:
+                    return self._json(404, {"error": f"unknown camera {cam}"})
                 near, far = float(params.get("near", 0.15)), float(params.get("far", 1.5))
                 d = np.load(io.BytesIO(fetch(f"{RELAY}/{cam}/rgbd-raw.npz", 5)))
                 buf = io.BytesIO()
