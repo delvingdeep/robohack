@@ -16,6 +16,8 @@ SECS=${2:-120}
 HZ=${3:-10}
 MODE=${4:-direct}
 case "$MODE" in direct|capped) ;; *) echo "mode must be direct or capped" >&2; exit 2 ;; esac
+[[ "$SECS" =~ ^[0-9]+$ ]] || { echo "seconds must be a whole number, got '$SECS'" >&2; exit 2; }
+[[ "$HZ" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "camera_hz must be a number (1-15), got '$HZ'" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
 STATION_REPO=${STATION_REPO:-$HOME/blupe-evals}
 LEROBOT_PY=${LEROBOT_PY:-$HOME/miniforge3/envs/lelab-py312/bin/python}
@@ -53,7 +55,8 @@ cleanup() { kill "$WATCH" 2>/dev/null; kill -TERM "$LOGGER" 2>/dev/null; wait "$
 trap cleanup EXIT
 
 if [ "$MODE" = direct ]; then
-  /usr/bin/python3 "$HERE/follow_direct.py" --out "$EP/control" --seconds "$SECS" --task "$TASK"
+  # Same CPUs as the bridge (3-5), away from the camera relay and logger (0-2).
+  taskset -c 3-5 /usr/bin/python3 "$HERE/follow_direct.py" --out "$EP/control" --seconds "$SECS" --task "$TASK"
 else
   (cd "$STATION_REPO" && "$LEROBOT_PY" scripts/record_star102_lerobot.py \
     --physical --no-cameras --fps 20 --seconds "$SECS" --task "$TASK" --root "$EP/control")

@@ -16,7 +16,7 @@ Writes (in --out):
 Usage: python3 follow_direct.py --out DIR --seconds 60 [--task "..."]
 Only stdlib is needed; run with the system python3.
 """
-import argparse, json, math, signal, socket, time
+import argparse, gc, json, math, queue, signal, socket, threading, time
 from pathlib import Path
 
 HZ = 30.0
@@ -67,6 +67,22 @@ def main():
         tmp.write_text(json.dumps(receipt, indent=2) + '\n')
         tmp.replace(rpath)
 
+    # All file I/O happens on this thread. The SD card can block for hundreds of ms,
+    # and the bridge stops if the next command is more than 250 ms late.
+    io_q = queue.Queue()
+
+    def writer():
+        with open(a.out / 'control.jsonl', 'w') as rows:
+            while True:
+                item = io_q.get()
+                if item is None:
+                    break
+                if item == 'save':
+                    save()
+                else:
+                    rows.write(item)
+    io_thread = threading.Thread(target=writer, daemon=True)
+    io_thread.start()
     save()
     stop = {'flag': False}
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
@@ -75,7 +91,6 @@ def main():
     b = Bridge(a.port)
     engaged = False
     ticks, rpc = [], []
-    rows = open(a.out / 'control.jsonl', 'w', buffering=1)
     try:
         st = b.call('status')
         if st.get('simulated'):
@@ -89,15 +104,14 @@ def main():
         (a.out / 'provenance.json').write_text(json.dumps(prov, indent=2) + '\n')
         receipt['provenance_summary'] = {k: prov.get(k) for k in ('direct_follow', 'joint_speed_limit_deg_s', 'mapping_signs', 'mapping_gains')}
         receipt['outcome'] = 'following'
-        save()
+        io_q.put('save')
         start = time.monotonic()
         receipt['start_monotonic'] = start
-        nxt = start
         last_save = start
+        gc.collect(); gc.disable()  # no collector pauses inside the control loop
+        # No local sleep: `step` returns when the bridge's worker asks for the next
+        # target, so the bridge paces this loop at command_hz.
         while not stop['flag'] and time.monotonic() - start < a.seconds:
-            now = time.monotonic()
-            if now < nxt:
-                time.sleep(nxt - now)
             t0 = time.monotonic()
             obs = b.call('observation')
             act = b.call('leader')
@@ -105,18 +119,15 @@ def main():
             t1 = time.monotonic()
             rpc.append(t1 - t0)
             ticks.append(t0)
-            rows.write(json.dumps({'t': t0, 'observation': obs, 'action': acc}) + '\n')
+            io_q.put(json.dumps({'t': t0, 'observation': obs, 'action': acc}) + '\n')
             receipt['control_steps'] += 1
-            # Absolute cadence; skip missed slots instead of bursting to catch up.
-            nxt += 1 / HZ
-            while nxt < time.monotonic() - 1 / (2 * HZ):
-                nxt += 1 / HZ
             if t1 - last_save > .5:
-                save(); last_save = t1
+                io_q.put('save'); last_save = t1
         receipt['outcome'] = 'completed' if not stop['flag'] else 'interrupted: operator stop'
     except Exception as exc:
         receipt['outcome'] = 'interrupted: ' + str(exc)[:500]
     finally:
+        gc.enable()
         if engaged:
             try:
                 b.call('hold', timeout=10)
@@ -125,15 +136,15 @@ def main():
                 receipt['held'] = False
                 receipt['hold_error'] = str(exc)[:300]
         b.close()
-        rows.close()
         if len(ticks) > 1:
             gaps = [y - x for x, y in zip(ticks, ticks[1:])]
             receipt['control_fps'] = (len(ticks) - 1) / (ticks[-1] - ticks[0])
             receipt['max_control_interval_s'] = max(gaps)
             receipt['p99_rpc_ms'] = sorted(rpc)[int(.99 * (len(rpc) - 1))] * 1000
+            receipt['gaps_over_100ms'] = sum(g > .1 for g in gaps)
         receipt['phase'] = 'finished'
-        save()
-        print(json.dumps({k: receipt.get(k) for k in ('outcome', 'control_steps', 'control_fps', 'max_control_interval_s')}), flush=True)
+        io_q.put('save'); io_q.put(None); io_thread.join(30)
+        print(json.dumps({k: receipt.get(k) for k in ('outcome', 'control_steps', 'control_fps', 'max_control_interval_s', 'gaps_over_100ms')}), flush=True)
 
 
 if __name__ == '__main__':
