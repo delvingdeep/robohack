@@ -76,8 +76,11 @@ async function setupCams() {
     const t = document.createElement("div");
     t.className = "tile";
     t.innerHTML = `<div class="hd"><span>${label} · /dev/video${id}</span><span id="cs${id}">…</span></div>
-                   <img src="/cam/${id}" alt="${label}">`;
+                   <img id="ci${id}" alt="${label}">`;
     $("cams").appendChild(t);
+    const img = $("ci" + id);
+    img.onerror = () => { img.dataset.broken = "1"; };
+    loadStream(id);
   }
   const d = document.createElement("div");
   d.className = "tile";
@@ -103,13 +106,28 @@ async function depthLoop() {
   setTimeout(depthLoop, 500);
 }
 
+// An MJPEG <img> never retries on its own. A stream that failed to start, or whose camera went
+// stale (the proxy ends the stream after a 5 s read stall), is marked broken and reloaded once
+// the relay reports the camera fresh again.
+function loadStream(id) {
+  const img = $("ci" + id); if (!img) return;
+  delete img.dataset.broken;
+  img.src = `/cam/${id}?t=${Date.now()}`;
+}
+
 async function camStatus() {
   try {
     const cams = await (await fetch("/api/cameras")).json();
     for (const [id, c] of Object.entries(cams)) {
-      const el = $("cs" + id); if (!el) continue;
-      el.innerHTML = c.fresh ? `<span style="color:var(--ok)">live · ${c.frame_age_s.toFixed(2)} s</span>`
-                             : `<span class="err">stale · ${Math.round(c.frame_age_s)} s</span>`;
+      const el = $("cs" + id), img = $("ci" + id); if (!el) continue;
+      const age = typeof c.frame_age_s === "number" ? c.frame_age_s : null;
+      if (c.fresh) {
+        el.innerHTML = `<span style="color:var(--ok)">live · ${age === null ? "?" : age.toFixed(2)} s</span>`;
+        if (img && img.dataset.broken) loadStream(id);
+      } else {
+        el.innerHTML = `<span class="err">${c.error || "stale"}${age === null ? "" : ` · ${Math.round(age)} s`}</span>`;
+        if (img) img.dataset.broken = "1";
+      }
     }
   } catch {}
   setTimeout(camStatus, 2000);

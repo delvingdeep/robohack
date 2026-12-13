@@ -1,6 +1,6 @@
 """Read-only live viewer for the YAM station: cameras, depth, joint state, safety.
 
-Needs scripts/jetson_tunnel.sh running. Never sends commands to the robot:
+Needs the Jetson's sensor ports forwarded (see README). Never sends commands to the robot:
 the only operator-console route it touches is GET /api/status.
 
     uv run python -m robohack.viz.server   # then open http://localhost:8765
@@ -92,13 +92,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, {"boxes": {a: b.tolist() for a, b in FK.workspace_boxes.items()},
                                         "table_z_m": FK.safety["table_z_m"]})
             if path == "/api/cameras":
+                # Query each relay on its own so one relay being down doesn't hide the others.
                 merged = {}
                 for base in (RELAY, RELAY_ARDUCAM):
                     try:
-                        # The relay's status page takes ~4 s to build (timing stats for every camera).
-                        merged.update(json.loads(fetch(f"{base}/", timeout=10))["cameras"])
-                    except urllib.error.HTTPError as e:  # relay returns 503 when a camera is stale
-                        merged.update(json.loads(e.read())["cameras"])
+                        try:
+                            # The relay's status page takes ~4 s to build (timing stats for every camera).
+                            merged.update(json.loads(fetch(f"{base}/", timeout=10))["cameras"])
+                        except urllib.error.HTTPError as e:  # relay returns 503 when a camera is stale
+                            merged.update(json.loads(e.read())["cameras"])
+                    except (urllib.error.URLError, OSError, KeyError, ValueError) as e:
+                        for cam, (_, cam_base) in CAMERAS.items():
+                            if cam_base == base:
+                                merged[cam] = {"fresh": False, "frame_age_s": None,
+                                               "error": f"relay unreachable: {type(e).__name__}"}
                 return self._json(200, merged)
             if path.startswith("/cam/"):
                 return self._stream(path.split("/")[2])
@@ -107,7 +114,7 @@ class Handler(BaseHTTPRequestHandler):
                 if cam not in CAMERAS:
                     return self._json(404, {"error": f"unknown camera {cam}"})
                 near, far = float(params.get("near", 0.15)), float(params.get("far", 1.5))
-                d = np.load(io.BytesIO(fetch(f"{RELAY}/{cam}/rgbd-raw.npz", 5)))
+                d = np.load(io.BytesIO(fetch(f"{CAMERAS[cam][1]}/{cam}/rgbd-raw.npz", 5)))
                 buf = io.BytesIO()
                 Image.fromarray(colorize_depth(d["depth_m"], near, far)).save(buf, "PNG")
                 return self._send(200, buf.getvalue(), "image/png")
