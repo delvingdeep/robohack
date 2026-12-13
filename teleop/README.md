@@ -9,6 +9,7 @@ here runs **on the station's Jetson**.
 | Path | Purpose |
 |---|---|
 | `collect_episode.sh` | Records one episode: leader → follower control plus camera and state logging |
+| `control_panel.py` | Web page (port 8130): **Go to zero, keep power on**, Park at zero + power off, Clear fault, live joint angles |
 | `follow_direct.py` | Our 30 Hz direct-follow control client (default control mode) |
 | `episode_logger.py` | Read-only logger: 3 camera JPEGs + follower state at a fixed rate |
 | `tools/check_can_buses.py` | Checks that each follower arm's CAN bus has powered motors (one-frame ACK test) |
@@ -70,6 +71,23 @@ its own. If the logger is slow or crashes, control is unaffected.
    ```
    Its web page (port 8113) has **Park at zero and power off**. If a fault is
    latched, clear it with the bridge's `clear_fault` method.
+
+## Control panel
+
+```bash
+systemd-run --user --unit=teleop-panel /usr/bin/python3 $HOME/robohack/teleop/control_panel.py
+```
+
+Forward port 8130 to your laptop and open http://localhost:8130. Between episodes:
+
+- **Go to zero, keep power on**: the bridge's guarded `reference_pose` move to the station's
+  saved reference (every joint within ~1° of zero, grippers open). It's slow (≤ ~6°/s), the
+  whole path is checked before moving, and the arms hold with torque on afterwards. Pose the
+  leaders to match, then start the next episode.
+- **Park at zero + power off**: guarded ramp to zero, then torque off.
+- **Clear fault**: clears a latched bridge fault.
+
+There's no software stop for a move in progress: keep someone at the emergency stop.
 
 ## Collect an episode
 
