@@ -95,9 +95,16 @@ def main():
         st = b.call('status')
         if st.get('simulated'):
             raise RuntimeError('Bridge is in simulation mode')
-        if st.get('bridge_error'):
-            raise RuntimeError('Bridge fault is latched: ' + str(st['bridge_error'])
-                               + ' (run tools/clear_fault.py; Park first if an arm is outside its workspace)')
+        fault = st.get('bridge_error')
+        if fault:
+            # Starting an episode is the operator's explicit re-arm, so clear a fault left
+            # by a previous run. Clearing can't fix an arm that is out of bounds: Park first.
+            if 'outside_workspace' in str(fault):
+                raise RuntimeError('An arm is outside its workspace: ' + str(fault)[:200]
+                                   + ' -> click Park at zero on the bridge page (port 8113), re-align the leaders, then rerun')
+            b.call('clear_fault', timeout=10)
+            receipt['cleared_previous_fault'] = str(fault)[:500]
+            print('Re-armed: cleared previous fault: ' + str(fault)[:160], flush=True)
         b.call('connect', timeout=120, command_hz=HZ, direct_follow=True)
         engaged = True
         prov = b.call('provenance')

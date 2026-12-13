@@ -130,9 +130,10 @@ training.
 
 ## Known issues
 
-- **After any stop, the bridge latches the fault** and refuses new sessions. Run
-  `python3 tools/clear_fault.py`. If the fault says an arm is outside its workspace, Park
-  at zero first.
+- **After any stop, the bridge latches the fault** and refuses new sessions.
+  `collect_episode.sh` (direct mode) clears it automatically when you start the next episode
+  and prints `Re-armed: cleared previous fault: ...`. If the fault says an arm is outside its
+  workspace, it refuses instead: Park at zero first. `tools/clear_fault.py` clears manually.
 - **Capped mode's control rate is ~12 Hz, not 20.** The longest gap between commands seen
   so far is 237 ms, close to the bridge's 250 ms stall limit. If runs stop with
   `LeRobot input stalled`, lower the camera rate (`5`) to reduce load.
