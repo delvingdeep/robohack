@@ -1,0 +1,39 @@
+#!/bin/bash
+# One teleop episode on the Jetson:
+#   control: STAR102 leaders -> YAM followers through the station's guarded bridge,
+#            using the station's record_star102_lerobot.py with --no-cameras at 20 Hz
+#   logging: episode_logger.py (this folder), read-only, 3 cameras + follower state
+# Ctrl-C ends both. The arms hold position afterwards (no torque-off).
+#
+# Usage: ./collect.sh "task description" [seconds=120] [camera_hz=10]
+# Env overrides: STATION_REPO (default ~/blupe-evals), LEROBOT_PY (default the lelab-py312 env),
+#                EPISODES_DIR (default ./episodes next to this script)
+set -u
+TASK=${1:?usage: collect.sh "task" [seconds] [camera_hz]}
+SECS=${2:-120}
+HZ=${3:-10}
+HERE=$(cd "$(dirname "$0")" && pwd)
+STATION_REPO=${STATION_REPO:-$HOME/blupe-evals}
+LEROBOT_PY=${LEROBOT_PY:-$HOME/miniforge3/envs/lelab-py312/bin/python}
+EPISODES_DIR=${EPISODES_DIR:-$HERE/episodes}
+EP=$EPISODES_DIR/ep_$(date +%Y%m%d_%H%M%S)
+mkdir -p "$EPISODES_DIR"
+echo "Episode: $EP"
+echo "Loading control (~25 s). Arms engage after loading. Ctrl-C to stop."
+
+# Logger on the media CPUs (0-2) at lower priority than control. Starts first so it
+# is already running when the arms engage.
+taskset -c 0-2 nice -n 5 /usr/bin/python3 "$HERE/episode_logger.py" \
+  --out "$EP/log" --hz "$HZ" --seconds $((SECS + 60)) --task "$TASK" > "$EP.logger.txt" 2>&1 &
+LOGGER=$!
+
+cleanup() { kill -TERM "$LOGGER" 2>/dev/null; wait "$LOGGER" 2>/dev/null; }
+trap cleanup EXIT
+
+cd "$STATION_REPO" && "$LEROBOT_PY" scripts/record_star102_lerobot.py \
+  --physical --no-cameras --fps 20 --seconds "$SECS" --task "$TASK" --root "$EP/control"
+RC=$?
+cleanup; trap - EXIT
+echo "--- control exit code $RC"
+tail -1 "$EP.logger.txt"
+echo "Saved: $EP  (control/ = 20 Hz state+action, log/ = cameras + state)"
