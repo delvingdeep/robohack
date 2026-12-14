@@ -62,4 +62,5 @@ if [ "$FRESH" != True ] || [ "${V1}" = "${V0}" ]; then
   journalctl -k --no-pager --since "-2min" | grep -E -- "-110" | sed -E "s/.*usb (1-[0-9.]+).*/  socket \1/" | sort -u >&2
   echo "Replug that leader's USB cable (2.3.3 = left, 2.3.4 = right), then rerun this script." >&2; exit 1
 fi
-echo "Ready: start an episode with ./collect_episode.sh \"press the red button\" 20 10"
+if [ "$MODE" = smooth ]; then SCRIPT=collect_episode_smooth.sh; else SCRIPT=collect_episode.sh; fi
+echo "Ready: start an episode with ./$SCRIPT \"press the red button\" 20 10"
