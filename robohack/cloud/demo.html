@@ -36,9 +36,9 @@
 <body>
 <header>
   <h1>robohack perception</h1>
-  <div><label for="source">Frames</label><br><select id="source"><option value="live">Live cameras</option><option value="replay">Replay (synthetic, with depth)</option></select></div>
+  <div><label for="source">Frames</label><br><select id="source"><option value="live">Live cameras</option><option value="replay">Replay (synthetic test scene)</option></select></div>
   <div><label for="model">Model</label><br><select id="model"></select></div>
-  <div><label for="pose6d">Full 6D (FoundationPose)</label><br><select id="pose6d"><option value="off">off</option><option value="refine">refine depth boxes (fast)</option><option value="register">full search (slow)</option></select></div>
+  <div><label for="pose6d">6D model: FoundationPose</label><br><select id="pose6d"><option value="off">off</option><option value="refine">refine depth boxes (fast)</option><option value="register">full search (slow)</option></select></div>
   <div><label for="prompts">Objects to find (comma separated)</label><br><input id="prompts"></div>
   <div><br><button class="primary" id="apply">Apply</button> <button id="rerun" title="Run the last frames again with the current model">Re-run last frames</button></div>
   <div id="status">connecting…</div>
@@ -208,7 +208,11 @@ async function loadModels() {
               : `<span class="pill">loading on first use…</span>`;
   const h = await j('/health');
   const gpu = h.gpus.map(g => `${g.name.replace('NVIDIA ', '')}: ${g.used_gb}/${g.total_gb} GB`).join(' · ') || 'no GPU';
-  $('#status').innerHTML = `${me.description || ''}<br>${state} · ${gpu}`;
+  const fp = h.foundationpose || {};
+  const fpState = !fp.running ? `<span class="pill bad">not running</span>`
+                : fp.loaded ? `<span class="pill ok">loaded</span> weights ${(fp.weights || []).length}/2`
+                : `<span class="pill">ready, loads on first use</span>`;
+  $('#status').innerHTML = `${me.description || ''}<br>${state} · ${gpu}<br>FoundationPose (6D): ${fpState} · ${$('#pose6d').value === 'off' ? 'off' : 'on: cyan boxes in the top camera output and the 3D view'}`;
 }
 
 $('#model').onchange = $('#pose6d').onchange = $('#prompts').oninput = () => { editing = true; };

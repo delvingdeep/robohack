@@ -90,6 +90,29 @@ def _depth_image(depth: np.ndarray | None, shape) -> np.ndarray:
     return rgb
 
 
+def _draw_pose6d(img: Image.Image, f: RGBD, T_base_cam: np.ndarray, objects: list[dict]) -> Image.Image:
+    """Draw FoundationPose's 6D boxes (cyan; grey when unsure) onto a camera image."""
+    corners = np.array([[x, y, z] for x in (-.5, .5) for y in (-.5, .5) for z in (-.5, .5)])
+    edges = [(a, b) for a in range(8) for b in range(a + 1, 8) if bin(a ^ b).count("1") == 1]
+    T_cb = np.linalg.inv(T_base_cam)
+    d = ImageDraw.Draw(img)
+    for o in objects:
+        p6 = o.get("pose6d")
+        if not p6:
+            continue
+        P = (np.asarray(p6["R"]) @ (corners * np.asarray(o["size_m"])).T).T + np.asarray(p6["pos_m"])
+        Pc = P @ T_cb[:3, :3].T + T_cb[:3, 3]
+        if (Pc[:, 2] <= 0.05).any():
+            continue
+        uv = np.stack([f.K.fx * Pc[:, 0] / Pc[:, 2] + f.K.cx, f.K.fy * Pc[:, 1] / Pc[:, 2] + f.K.cy], 1)
+        ok = p6.get("check", "ok") == "ok"
+        col = (34, 211, 238) if ok else (150, 150, 150)
+        for a, b in edges:
+            d.line([tuple(uv[a]), tuple(uv[b])], fill=col, width=2 if ok else 1)
+        d.text((uv[:, 0].min(), uv[:, 1].max() + 2), f"6D tilt {p6['tilt_deg']:.0f}°" + ("" if ok else " ?"), fill=col)
+    return img
+
+
 def _draw_dets(rgb: np.ndarray, dets: list[models.Detection]) -> Image.Image:
     img = rgb.astype(np.float32)
     for i, det in enumerate(dets):
@@ -221,7 +244,11 @@ def _run(files: dict[str, bytes | RGBD], request: dict) -> dict:
         images[f"{cam}/depth.jpg"] = _jpeg(_depth_image(f.depth_m, f.rgb.shape))
         if scene is not None and cam in view_of:
             from robohack.pose.overlay import render
-            images[f"{cam}/output.jpg"] = _jpeg(render(f, scene, out.get("free_spot"), view=view_of[cam]))
+            img = render(f, scene, out.get("free_spot"), view=view_of[cam])
+            if any(o.get("pose6d") for o in out.get("objects", [])):
+                arm = request.get("arm", "left")
+                img = _draw_pose6d(img, f, CALIB.base_T_camera(cam, arm, request.get("joints")), out["objects"])
+            images[f"{cam}/output.jpg"] = _jpeg(img)
         else:
             images[f"{cam}/output.jpg"] = _jpeg(_draw_dets(f.rgb, dets_by_cam.get(cam, [])))
     global _seq
@@ -244,7 +271,8 @@ def page():
 def health():
     m = models.get(None)
     return {"ok": True, "default_model": m.name, "image_models": m.loaded and m.name != "depth",
-            "gpus": models.gpu_info(), "models": [x.status() for x in models.MODELS.values()]}
+            "gpus": models.gpu_info(), "models": [x.status() for x in models.MODELS.values()],
+            "foundationpose": pose6d.service_status()}
 
 
 @app.get("/models")

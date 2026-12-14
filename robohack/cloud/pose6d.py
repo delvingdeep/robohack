@@ -26,6 +26,15 @@ BOX_WORDS = ("cube", "block", "box", "brick", "rack")
 MODES = ("off", "refine", "register")
 
 
+def service_status(timeout_s: float = 0.5) -> dict:
+    """The FoundationPose service's /health, or why it can't be reached."""
+    try:
+        with urllib.request.urlopen(f"{URL}/health", timeout=timeout_s) as r:
+            return {"running": True, **json.loads(r.read())}
+    except (OSError, ValueError) as e:
+        return {"running": False, "error": str(e)}
+
+
 def mesh_for(label: str) -> Path | None:
     stem = label.strip().lower().replace(" ", "_")
     for ext in ("ply", "obj", "stl"):
