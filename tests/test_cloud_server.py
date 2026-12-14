@@ -327,3 +327,20 @@ def test_public_latest_is_read_only_and_has_no_paths():
     body = r.text
     assert "/home/" not in body and "settings" not in r.json() and "dataset" not in r.json()
     assert client.get("/public/latest?source=other").status_code == 404
+
+
+def test_stream_reply_cut_off_by_the_token_limit_keeps_its_complete_fields():
+    from robohack.cloud.vlm import parse_response
+
+    cut = ('{"phase": "idle|human_activity|robot_motion", "summary": "Two arms by a white table with an '
+           'orange cube.", "data_tags": ["cube", "table"], "arms_and_human": "Left arm: stationary, black wi')
+    r = parse_response(cut, "3D steady", ["fallback"], False)
+    assert r["phase"] == "idle"
+    assert r["summary"] == "Two arms by a white table with an orange cube."
+    assert r["data_tags"] == ["cube", "table"]
+    assert r["arms_and_human"] == ""             # the cut-off field is dropped, not shown raw
+    assert "{" not in r["summary"]
+    whole = parse_response('{"phase": "grasping", "summary": "ok"}', "d", [], True)
+    assert whole["phase"] == "grasping" and whole["summary"] == "ok"
+    plain = parse_response("just words", "d", ["t"], False)
+    assert plain["summary"] == "just words"

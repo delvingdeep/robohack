@@ -160,6 +160,20 @@ def _build_prompt(result: dict | None, delta: str, view_labels: list[str], goal:
     return "\n".join(lines)
 
 
+_FIELD = re.compile(r'"(\w+)"\s*:\s*("(?:[^"\\]|\\.)*"|true|false|null|-?\d+(?:\.\d+)?|\[(?:[^\[\]"]|"(?:[^"\\]|\\.)*")*\])')
+
+
+def _complete_fields(text: str) -> dict | None:
+    """Top-level "key": value pairs that are complete in a cut-off JSON object."""
+    out = {}
+    for m in _FIELD.finditer(text):
+        try:
+            out.setdefault(m.group(1), json.loads(m.group(2)))
+        except ValueError:
+            continue
+    return out or None
+
+
 def parse_response(raw: str, delta: str, fallback_tags: list[str], default_worthy: bool) -> dict:
     """Extract optional <think>...</think> trace plus the structured JSON payload."""
     reasoning = ""
@@ -173,29 +187,34 @@ def parse_response(raw: str, delta: str, fallback_tags: list[str], default_worth
         if len(parts) == 2:
             reasoning = parts[0].replace("<think>", "").strip()
             body = parts[1].strip()
+    obj = None
     jm = re.search(r"\{.*\}", body, flags=re.S)
     if jm:
         try:
             obj = json.loads(jm.group(0))
-            if isinstance(obj, dict) and ("summary" in obj or "phase" in obj):
-                tags = obj.get("data_tags")
-                clean_tags = [str(t).strip().lower().replace(" ", "_") for t in tags if str(t).strip()][:8] \
-                    if isinstance(tags, list) and tags else fallback_tags
-                raw_phase = str(obj.get("phase") or "idle").strip().split("|")[0].strip()
-                return {
-                    "phase": raw_phase or "idle",
-                    "summary": str(obj.get("summary") or "").strip(),
-                    "arms_and_human": str(obj.get("arms_and_human") or "").strip(),
-                    "changes": str(obj.get("changes") or delta).strip(),
-                    "risks_or_limits": str(obj.get("risks_or_limits") or "").strip(),
-                    "ready_to_act": bool(obj.get("ready_to_act", True)),
-                    "collect_worthy": bool(obj.get("collect_worthy", default_worthy)),
-                    "data_tags": clean_tags,
-                    "next_step": str(obj.get("next_step") or obj.get("loop_action") or "").strip(),
-                    "reasoning": reasoning,
-                }
         except ValueError:
-            pass
+            obj = None
+    if not isinstance(obj, dict) and "{" in body:
+        # The reply was cut off by the token limit before the JSON closed: keep every
+        # "key": value pair that did arrive whole.
+        obj = _complete_fields(body[body.index("{"):])
+    if isinstance(obj, dict) and ("summary" in obj or "phase" in obj):
+        tags = obj.get("data_tags")
+        clean_tags = [str(t).strip().lower().replace(" ", "_") for t in tags if str(t).strip()][:8] \
+            if isinstance(tags, list) and tags else fallback_tags
+        raw_phase = str(obj.get("phase") or "idle").strip().split("|")[0].strip()
+        return {
+            "phase": raw_phase or "idle",
+            "summary": str(obj.get("summary") or "").strip(),
+            "arms_and_human": str(obj.get("arms_and_human") or "").strip(),
+            "changes": str(obj.get("changes") or delta).strip(),
+            "risks_or_limits": str(obj.get("risks_or_limits") or "").strip(),
+            "ready_to_act": bool(obj.get("ready_to_act", True)),
+            "collect_worthy": bool(obj.get("collect_worthy", default_worthy)),
+            "data_tags": clean_tags,
+            "next_step": str(obj.get("next_step") or obj.get("loop_action") or "").strip(),
+            "reasoning": reasoning,
+        }
     return {
         "phase": "active" if default_worthy else "idle",
         "summary": (body or reasoning)[:480] or "No stream description generated.",
@@ -294,7 +313,7 @@ class StreamReasoner:
                 msgs, tokenize=True, add_generation_prompt=True, return_dict=True, return_tensors="pt"
             )
         inputs = inputs.to(b.device)
-        max_tok = 900 if self.thinking else 380
+        max_tok = 900 if self.thinking else 600
         with b.torch.inference_mode():
             out = b.model.generate(**inputs, max_new_tokens=max_tok, do_sample=False)
         trimmed = out[0][inputs["input_ids"].shape[1]:]
