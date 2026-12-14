@@ -184,7 +184,9 @@ def _scene3d(frames: dict[str, RGBD], request: dict, out: dict, per_camera: int 
                    "arm": arm}
 
 
-def _run(files: dict[str, bytes | RGBD], request: dict) -> dict:
+def _compute(files: dict[str, bytes | RGBD], request: dict):
+    """Run the models and geometry on one frame set; stores nothing.
+    Returns (result, images, cloud, scene3d, frames)."""
     t0 = time.perf_counter()
     model_name = request.get("model") or _settings["model"]
     prompts = request.get("prompts")
@@ -272,6 +274,11 @@ def _run(files: dict[str, bytes | RGBD], request: dict) -> dict:
             images[f"{cam}/output.jpg"] = _jpeg(img)
         else:
             images[f"{cam}/output.jpg"] = _jpeg(_draw_dets(f.rgb, dets_by_cam.get(cam, [])))
+    return out, images, cloud, scene3d, frames
+
+
+def _run(files: dict[str, bytes | RGBD], request: dict) -> dict:
+    out, images, cloud, scene3d, frames = _compute(files, request)
     global _seq
     source = str(request.get("source") or "live")
     out["source"] = source
@@ -574,6 +581,14 @@ def latest_cloud(source: str = "live"):
     return Response(cloud, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
+_STREAM_PUBLIC = ("phase", "summary", "arms_and_human", "changes", "risks_or_limits", "next_step",
+                  "data_tags", "delta_3d", "model", "updated_at")
+
+
+def _public_stream(stream: dict | None) -> dict | None:
+    return {k: v for k, v in (stream or {}).items() if k in _STREAM_PUBLIC} or None
+
+
 @app.get("/public/latest")
 def public_latest(source: str = "live"):
     """Read-only view for the public page (the live.* proxy passes only /public/* and the
@@ -584,13 +599,93 @@ def public_latest(source: str = "live"):
     with _last_lock:
         slot = _slot(source)
         res, stream, seq = slot["result"], slot["stream"], slot["seq"]
-    keep = ("phase", "summary", "arms_and_human", "changes", "risks_or_limits", "next_step", "data_tags",
-            "delta_3d", "model", "updated_at")
-    return {"seq": seq, "source": source, "result": res,
-            "stream": {k: v for k, v in (stream or {}).items() if k in keep} or None,
+    return {"seq": seq, "source": source, "result": res, "stream": _public_stream(stream),
             "models": {"image": _settings.get("model"), "pose6d": _settings.get("pose6d"),
                        "stream": _settings.get("vlm_model") if _settings.get("vlm_mode") != "off" else None},
             "sources": {k: v["seq"] for k, v in _SOURCES.items() if k in ("live", "replay") and v["result"] is not None}}
+
+
+# --- view-only model swaps for the public page: rerun the channel's latest frames with
+# another model, cached per frame set and choice. Never stored as the channel's result,
+# so the shared settings, the collector and the stream monitor are untouched.
+_VIEWS: dict[tuple, dict] = {}
+_view_lock = threading.Lock()   # one side run at a time
+VIEW_POSE6D = ("off", "refine")  # "register" is too slow to run for visitors
+VIEW_MIN_S = 2.0                 # rerun a choice at most this often
+
+
+def _view_choices() -> dict:
+    image = ["depth"] + [m.name for m in models.MODELS.values()
+                         if m.name != "depth" and m.loaded and not m.error]
+    fp = pose6d.service_status()
+    return {"model": image, "pose6d": list(VIEW_POSE6D) if fp.get("loaded") else ["off"],
+            "default": {"model": _settings["model"], "pose6d": _settings["pose6d"]}}
+
+
+def _view(source: str, model: str | None, mode6d: str | None) -> dict:
+    """The channel's latest result with `model` / `mode6d` (None = the shared setting)."""
+    if source not in ("live", "replay"):
+        raise HTTPException(404, "unknown source")
+    ch = _view_choices()
+    model = model or _settings["model"]
+    mode6d = mode6d or _settings["pose6d"]
+    if model not in ch["model"] or mode6d not in ch["pose6d"] + [_settings["pose6d"]]:
+        raise HTTPException(404, "not offered")
+    with _last_lock:
+        slot = _slot(source)
+        base = {"seq": slot["seq"], "out": slot["result"], "images": slot["images"],
+                "cloud": slot["cloud"], "scene3d": slot["scene3d"]}
+        frames, req = slot["frames"], slot["request"]
+    if model == _settings["model"] and mode6d == _settings["pose6d"] or not frames:
+        return {**base, "shared": True}
+    key = (source, model, mode6d)
+    hit = _VIEWS.get(key)
+    fresh = hit and (hit["seq"] == base["seq"] or time.monotonic() - hit["t"] < VIEW_MIN_S)
+    if fresh or not _view_lock.acquire(blocking=hit is None):
+        if hit:
+            return hit
+    try:
+        out, images, cloud, scene3d, _ = _compute(dict(frames), {**req, "model": model, "pose6d": mode6d})
+        out.update(seq=base["seq"], source=source)
+        _VIEWS[key] = hit = {"seq": base["seq"], "t": time.monotonic(), "out": out, "images": images,
+                             "cloud": cloud, "scene3d": scene3d, "shared": False}
+    finally:
+        _view_lock.release()
+    return hit
+
+
+@app.get("/public/view")
+async def public_view(source: str = "live", model: str | None = None, pose6d_mode: str | None = None):
+    """The latest result as the chosen model would see it, for the public page."""
+    v = await run_in_threadpool(_view, source, model, pose6d_mode)
+    with _last_lock:
+        stream = _slot(source)["stream"]
+    return {"seq": v["seq"], "source": source, "result": v["out"], "shared": v["shared"],
+            "choices": _view_choices(), "stream": _public_stream(stream)}
+
+
+@app.get("/public/view/scene3d")
+async def public_view_scene3d(source: str = "live", model: str | None = None, pose6d_mode: str | None = None):
+    v = await run_in_threadpool(_view, source, model, pose6d_mode)
+    return {"seq": v["seq"], **(v["scene3d"] or {"cameras": [], "objects": [], "points": 0})}
+
+
+@app.get("/public/view/cloud.bin")
+async def public_view_cloud(source: str = "live", model: str | None = None, pose6d_mode: str | None = None):
+    v = await run_in_threadpool(_view, source, model, pose6d_mode)
+    if v["cloud"] is None:
+        raise HTTPException(404, "no 3D points")
+    return Response(v["cloud"], media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/public/view/{cam}/{kind}.jpg")
+async def public_view_image(cam: str, kind: str, source: str = "live", model: str | None = None,
+                            pose6d_mode: str | None = None):
+    v = await run_in_threadpool(_view, source, model, pose6d_mode)
+    img = (v["images"] or {}).get(f"{cam}/{kind}.jpg")
+    if img is None:
+        raise HTTPException(404, "no such image")
+    return Response(img, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 @app.get("/latest/{cam}/{kind}.jpg")

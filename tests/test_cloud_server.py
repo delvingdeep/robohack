@@ -344,3 +344,27 @@ def test_stream_reply_cut_off_by_the_token_limit_keeps_its_complete_fields():
     assert whole["phase"] == "grasping" and whole["summary"] == "ok"
     plain = parse_response("just words", "d", ["t"], False)
     assert plain["summary"] == "just words"
+
+
+def test_public_view_swaps_model_without_touching_the_shared_result(monkeypatch):
+    from robohack.cloud import server
+    from robohack.pose import replay
+
+    frames, joints, _ = replay.frames(("top",), t=0.0, calib=server.CALIB)
+    server._run(frames, {"arm": "left", "joints": joints, "mask_arms": False, "model": "depth", "source": "replay"})
+    monkeypatch.setitem(server._settings, "model", "gdino-sam2")   # pretend the shared model is another one
+    monkeypatch.setitem(server._settings, "pose6d", "off")
+    shared = server._slot("replay")["result"]
+    seq = server._slot("replay")["seq"]
+
+    r = client.get("/public/view?source=replay&model=depth")
+    assert r.status_code == 200
+    v = r.json()
+    assert v["shared"] is False and v["result"]["model"] == "depth" and v["seq"] == seq
+    assert "depth" in v["choices"]["model"]
+    assert server._slot("replay")["result"] is shared and server._slot("replay")["seq"] == seq
+    assert client.get("/public/view/scene3d?source=replay&model=depth").json()["seq"] == seq
+    assert client.get("/public/view/top/output.jpg?source=replay&model=depth").status_code == 200
+    assert client.get("/public/view?source=replay&model=sam3").status_code == 404           # not loaded
+    assert client.get("/public/view?source=replay&model=depth&pose6d_mode=register").status_code == 404
+    assert client.get("/public/view?source=other&model=depth").status_code == 404
