@@ -3,7 +3,7 @@
 #   ./start_bridge.sh smooth   leader read ~40-50 Hz (smooth/sitecustomize.py), less staircase motion
 #   ./start_bridge.sh normal   stock leader read ~20 Hz
 # Starting the bridge does not move the arms. Restarting it while the arms are powered
-# could let them drop, so this refuses unless the arms are parked (torque off verified).
+# could let them drop, so this refuses unless the drives are DISABLED (parked or never enabled).
 # Env: STATION_REPO (default ~/blupe-evals), LEADER_POLL_PERIOD_S (smooth mode, default 0.02)
 set -u
 MODE=${1:-smooth}
@@ -29,7 +29,8 @@ PY
 }
 
 read -r DRIVES TORQUE_OFF _ <<<"$(status)"
-if [ "$DRIVES" != UNREACHABLE ] && ! { [ "$DRIVES" = DISABLED ] && [ "$TORQUE_OFF" = True ]; }; then
+# DISABLED = this bridge is not powering the motors (parked, or never enabled since start).
+if [ "$DRIVES" != UNREACHABLE ] && [ "$DRIVES" != DISABLED ]; then
   echo "Arms are powered (drives=$DRIVES). Park them first: 'Park at zero + power off' on the control panel (port 8130)." >&2
   exit 1
 fi
@@ -57,6 +58,8 @@ fi
 RATE=$(python3 -c "print(round(($V1-$V0)/4,1))")
 echo "Bridge up ($MODE). Leader reads: ${RATE}/s (valid), bad reads in window: $((B1-B0)), leaders fresh: $FRESH"
 if [ "$FRESH" != True ] || [ "${V1}" = "${V0}" ]; then
-  echo "Leaders are NOT being read. Replug both leader USB cables, then rerun this script." >&2; exit 1
+  echo "Leaders are NOT being read (USB adapter froze on reopen?). Recent leader USB errors:" >&2
+  journalctl -k --no-pager --since "-2min" | grep -E -- "-110" | sed -E "s/.*usb (1-[0-9.]+).*/  socket \1/" | sort -u >&2
+  echo "Replug that leader's USB cable (2.3.3 = left, 2.3.4 = right), then rerun this script." >&2; exit 1
 fi
 echo "Ready: start an episode with ./collect_episode.sh \"press the red button\" 20 10"
