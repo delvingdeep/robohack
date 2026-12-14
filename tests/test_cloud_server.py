@@ -275,3 +275,28 @@ def test_cosmos_stream_describe_and_side_channel_3d_collector(tmp_path, monkeypa
         rec = _json.loads(zf.read("ep_test/manifest.jsonl").decode().splitlines()[0])
         assert rec["cosmos_stream"]["phase"] == "rearranged" and len(rec["objects_3d"]) >= 1
     client.post("/settings", json={"model": "depth", "vlm_mode": "off", "collect_mode": "off"})
+
+
+def test_scene_delta_ignores_renames_and_catches_real_changes():
+    from robohack.cloud.vlm import scene_delta
+
+    def ob(label, x, y, s=0.04):
+        return {"label": label, "pos_m": [x, y, 0.02], "size_m": [s, s, s]}
+
+    prev = {"objects": [ob("cube", 0.40, -0.20), ob("apple", 0.50, 0.00, 0.08), ob("object", 0.30, 0.10)]}
+    renamed = {"objects": [ob("block", 0.403, -0.198), ob("apple", 0.50, 0.002, 0.08), ob("object", 0.30, 0.10)]}
+    assert scene_delta(renamed, prev) == ("3D poses and arm joints steady since previous check.", False)
+    unnamed_now = {"objects": [ob("object", 0.40, -0.20), ob("apple", 0.50, 0.0, 0.08)]}
+    assert scene_delta(unnamed_now, prev)[1] is False  # lost its name, still there
+    jitter = {"objects": [ob("box", 0.42, -0.20), ob("apple", 0.50, 0.0, 0.08), ob("object", 0.30, 0.10)]}
+    assert scene_delta(jitter, prev)[1] is False  # 20 mm: depth-box wander, not a move
+    moved = {"objects": [ob("box", 0.44, -0.20), ob("apple", 0.50, 0.0, 0.08), ob("object", 0.30, 0.10)]}
+    text, changed = scene_delta(moved, prev)
+    assert changed and "moved 40 mm" in text
+    gone = {"objects": [ob("apple", 0.50, 0.0, 0.08)]}
+    text, changed = scene_delta(gone, prev)
+    assert changed and "cube gone" in text
+    added = {"objects": prev["objects"] + [ob("screwdriver", 0.20, -0.30, 0.12)]}
+    text, changed = scene_delta(added, prev)
+    assert changed and "screwdriver appeared" in text
+    assert scene_delta(prev, prev, [0.0] * 12, [0.0] * 11 + [0.1])[1] is True  # 5.7 deg joint move

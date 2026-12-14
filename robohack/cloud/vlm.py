@@ -44,43 +44,61 @@ def resize_rgb(rgb: np.ndarray, max_w: int = 336) -> Image.Image:
     return im
 
 
+def _match_by_position(curr: list[dict], prev: list[dict], min_gap_m: float = 0.04) -> list[tuple[int, int]]:
+    """Greedy one-to-one matching of objects between two snapshots by table position, nearest
+    first. Labels are ignored: the detector often renames the same object between frames
+    (cube / block / box), and a renamed object has not changed. Two objects match when their
+    centres are closer than max(min_gap_m, 60% of the larger footprint)."""
+    pairs = []
+    for ci, c in enumerate(curr):
+        for pi, q in enumerate(prev):
+            d = float(np.hypot(c["pos_m"][0] - q["pos_m"][0], c["pos_m"][1] - q["pos_m"][1]))
+            gap = max(min_gap_m, 0.6 * max(max(c["size_m"][:2]), max(q["size_m"][:2])))
+            if d < gap:
+                pairs.append((d, ci, pi))
+    used_c, used_p, out = set(), set(), []
+    for _, ci, pi in sorted(pairs):
+        if ci not in used_c and pi not in used_p:
+            used_c.add(ci); used_p.add(pi); out.append((ci, pi))
+    return out
+
+
 def scene_delta(curr: dict | None, prev: dict | None, curr_joints: list[float] | None = None,
-                prev_joints: list[float] | None = None, move_mm: float = 18.0,
-                joint_deg: float = 2.0) -> tuple[str, bool]:
-    """Deterministic 3D & joint change summary between two stream snapshots -> (summary, changed)."""
+                prev_joints: list[float] | None = None, move_mm: float = 30.0,
+                joint_deg: float = 2.0, min_size_m: float = 0.02) -> tuple[str, bool]:
+    """Deterministic 3D & joint change summary between two snapshots -> (summary, changed).
+
+    Objects are matched by position, not name, so a relabelled object is not a change.
+    Changes: a named object that moved >= move_mm, one that appeared or disappeared (no
+    object of any name near it in the other snapshot; ignoring specks under min_size_m),
+    or arm joints that moved >= joint_deg. move_mm is 30: live depth-box centres wander
+    18-29 mm when an outline changes (2026-12-13, 71 collected samples)."""
     if not curr:
         return "No 3D scene yet.", False
     if not prev:
         return "Initial observation on this channel.", True
-    c_objs = [o for o in curr.get("objects", []) if o.get("label") != "object"]
-    p_objs = [o for o in prev.get("objects", []) if o.get("label") != "object"]
-    c_counts = Counter(o["label"] for o in c_objs)
-    p_counts = Counter(o["label"] for o in p_objs)
+    c_all, p_all = curr.get("objects", []), prev.get("objects", [])
+    pairs = _match_by_position(c_all, p_all)
+    matched_c, matched_p = {ci for ci, _ in pairs}, {pi for _, pi in pairs}
+    named = lambda o: o.get("label") != "object"
+    big = lambda o: max(o["size_m"]) >= min_size_m
     notes: list[str] = []
-    for lbl, n in sorted(c_counts.items()):
-        if n > p_counts[lbl]:
-            notes.append(f"+{n - p_counts[lbl]} {lbl} appeared")
-    for lbl, n in sorted(p_counts.items()):
-        if n > c_counts[lbl]:
-            notes.append(f"-{n - c_counts[lbl]} {lbl} disappeared")
-    used: set[int] = set()
-    for o in c_objs:
-        same = [(i, po) for i, po in enumerate(p_objs) if i not in used and po["label"] == o["label"]]
-        if not same:
-            continue
-        i, po = min(same, key=lambda kv: float(np.linalg.norm(np.subtract(kv[1]["pos_m"], o["pos_m"]))))
-        used.add(i)
+    for ci, pi in pairs:
+        o, po = c_all[ci], p_all[pi]
         d_mm = float(np.linalg.norm(np.subtract(o["pos_m"], po["pos_m"]))) * 1000.0
-        if d_mm >= move_mm:
+        if d_mm >= move_mm and (named(o) or named(po)):
             p = ", ".join(f"{v:.2f}" for v in o["pos_m"])
-            notes.append(f"{o['label']} moved {d_mm:.0f} mm to ({p}) m")
+            notes.append(f"{o['label'] if named(o) else po['label']} moved {d_mm:.0f} mm to ({p}) m")
+    for ci, o in enumerate(c_all):
+        if ci not in matched_c and named(o) and big(o):
+            notes.append(f"{o['label']} appeared at ({', '.join(f'{v:.2f}' for v in o['pos_m'])}) m")
+    for pi, o in enumerate(p_all):
+        if pi not in matched_p and named(o) and big(o):
+            notes.append(f"{o['label']} gone from ({', '.join(f'{v:.2f}' for v in o['pos_m'])}) m")
     if curr_joints and prev_joints and len(curr_joints) == len(prev_joints):
         dj = float(np.degrees(np.max(np.abs(np.subtract(curr_joints, prev_joints)))))
         if dj >= joint_deg:
             notes.append(f"arm joints moved up to {dj:.1f} deg")
-    dc = len(curr.get("objects", [])) - len(prev.get("objects", []))
-    if not notes and abs(dc) >= 5:
-        notes.append(f"depth blob count shifted by {dc:+d}")
     if notes:
         return "; ".join(notes), True
     return "3D poses and arm joints steady since previous check.", False
