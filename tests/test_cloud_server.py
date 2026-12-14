@@ -368,3 +368,27 @@ def test_public_view_swaps_model_without_touching_the_shared_result(monkeypatch)
     assert client.get("/public/view?source=replay&model=sam3").status_code == 404           # not loaded
     assert client.get("/public/view?source=replay&model=depth&pose6d_mode=register").status_code == 404
     assert client.get("/public/view?source=other&model=depth").status_code == 404
+
+
+def test_public_view_default_works_while_the_station_model_loads_and_failures_fall_back(monkeypatch):
+    from fastapi import HTTPException
+
+    from robohack.cloud import server
+    from robohack.pose import replay
+
+    frames, joints, _ = replay.frames(("top",), t=0.0, calib=server.CALIB)
+    server._run(frames, {"arm": "left", "joints": joints, "mask_arms": False, "model": "depth", "source": "replay"})
+    # the station's model is not loaded yet (e.g. right after a restart): its own view still works
+    monkeypatch.setitem(server._settings, "model", "sam3")
+    monkeypatch.setitem(server._settings, "pose6d", "off")
+    r = client.get("/public/view?source=replay")
+    assert r.status_code == 200 and r.json()["shared"] is True
+
+    # a side run that fails shows the station's result with the reason, not an error
+    server._VIEWS.clear()
+
+    def boom(*a, **k):
+        raise HTTPException(422, "no table in view")
+    monkeypatch.setattr(server, "_compute", boom)
+    v = client.get("/public/view?source=replay&model=depth").json()
+    assert v["shared"] is True and "no table" in v["view_error"]
