@@ -1,0 +1,30 @@
+# Public read-only window onto the perception server (127.0.0.1:8700) for
+# https://ambarishgk.me/lab/perception/. Only viewing routes pass; settings,
+# dataset, planning and model controls stay private to the SSH tunnel. /public/view
+# reruns the latest frames with a visitor's model choice without changing anything shared.
+live.ambarishgk.me {
+	encode gzip
+
+	@view {
+		method GET HEAD
+		path_regexp ^/(public/latest|public/view|public/view/scene3d|public/view/cloud\.bin|public/view/(top|left|right)/(input|output|depth)\.jpg|latest/scene3d|latest/cloud\.bin|latest/(top|left|right)/(input|output|depth)\.jpg)$
+		query source=live source=replay
+	}
+	@preflight method OPTIONS
+
+	header {
+		Access-Control-Allow-Origin "https://ambarishgk.me"
+		Access-Control-Allow-Methods "GET, HEAD, OPTIONS"
+		Vary Origin
+		-Server
+	}
+	handle @preflight {
+		respond 204
+	}
+	handle @view {
+		reverse_proxy 127.0.0.1:8700
+	}
+	handle {
+		respond "not found" 404
+	}
+}

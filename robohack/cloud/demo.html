@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>robohack perception</title>
+<style>
+  :root { --bg:#111418; --panel:#1a1f26; --line:#2a313b; --text:#e6e9ee; --dim:#8a94a3; --accent:#4c9dff; --ok:#3ecf8e; --bad:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, -apple-system, Segoe UI, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:2; }
+  h1 { font-size:16px; margin:0 12px 0 0; font-weight:600; }
+  label { color:var(--dim); font-size:12px; }
+  select, input, button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; }
+  input#prompts { width:340px; }
+  button { cursor:pointer; } button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  #status { margin-left:auto; color:var(--dim); font-size:12px; text-align:right; }
+  main { padding:16px; display:grid; gap:16px; }
+  .cam { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; }
+  .cam h2 { font-size:14px; margin:0 0 8px; display:flex; gap:10px; align-items:baseline; }
+  .cam h2 small { color:var(--dim); font-weight:400; }
+  .row { display:grid; grid-template-columns: 1fr 1fr 1.5fr; gap:10px; }
+  figure { margin:0; } figure img { width:100%; border-radius:6px; background:#000; display:block; }
+  figcaption { color:var(--dim); font-size:12px; margin-top:4px; }
+  .bottom { display:grid; grid-template-columns: 2fr 1fr; gap:16px; }
+  .split2 { display:grid; grid-template-columns: 1.25fr 1fr; gap:16px; }
+  .kv { display:grid; grid-template-columns: 130px 1fr; gap:4px 10px; font-size:13px; margin:8px 0; }
+  .kv dt { color:var(--dim); } .kv dd { margin:0; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px; }
+  a.btn { display:inline-block; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; text-decoration:none; font-size:13px; }
+  @media (max-width: 900px) { .row, .bottom, .split2 { grid-template-columns: 1fr; } input#prompts { width:100%; } }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); font-size:13px; }
+  th { color:var(--dim); font-weight:500; }
+  .bar { height:8px; background:var(--accent); border-radius:4px; }
+  .muted { color:var(--dim); } .err { color:var(--bad); }
+  .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; border:1px solid var(--line); }
+  .pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>robohack perception</h1>
+  <div><label for="source">Frames</label><br><select id="source"><option value="live">Live cameras</option><option value="replay">Replay (synthetic test scene)</option></select></div>
+  <div><label for="model">Model</label><br><select id="model"></select></div>
+  <div><label for="pose6d">6D: FoundationPose</label><br><select id="pose6d"><option value="off">off</option><option value="refine">refine depth boxes (fast)</option><option value="register">full search (slow)</option></select></div>
+  <div><label for="vlm-mode">Stream AI (Cosmos 3)</label><br><select id="vlm-mode"><option value="off">off</option><option value="auto">auto watch stream</option><option value="on_demand">on demand</option></select> <select id="vlm-model"></select></div>
+  <div><label for="collect-mode">3D Data Collector</label><br><select id="collect-mode"><option value="off">off</option><option value="smart">smart auto (3D + Cosmos)</option><option value="continuous">continuous</option></select></div>
+  <div><label for="prompts">Objects to find (comma separated)</label><br><input id="prompts" style="width:270px"></div>
+  <div><br><button class="primary" id="apply">Apply</button> <button id="rerun" title="Run the last frames again with the current model">Re-run last frames</button></div>
+  <div id="status">connecting…</div>
+</header>
+<main>
+  <div class="split2">
+    <section class="cam" id="stream-box">
+      <h2>Cosmos 3 stream monitor <small id="stream-meta">self-aware loop &amp; 3D curation</small>
+        <button id="describe-btn" style="margin-left:auto;padding:4px 10px">Check stream now</button></h2>
+      <div class="toolbar">
+        <input id="vlm-goal" style="flex:1;min-width:220px" placeholder="Optional loop goal / question for Cosmos 3 (leave blank for default tabletop stream check)">
+      </div>
+      <div id="stream-body" class="muted">Stream AI is ready. Choose <b>auto watch stream</b> (or click <b>Check stream now</b>) to run NVIDIA Cosmos 3 on the camera stream + 3D state.</div>
+    </section>
+    <section class="cam" id="collect-box">
+      <h2>Side-channel 3D dataset <small id="collect-meta">RGB + 16-bit depth + 3D cloud + poses + Cosmos tags</small></h2>
+      <div class="toolbar">
+        <input id="collect-session" style="width:165px" placeholder="session name" title="Dataset session folder">
+        <button id="snap-btn" class="primary" style="padding:5px 10px" title="Save current 3D frame set + RGB-D + cloud + Cosmos tags">Snap 3D frame</button>
+        <button id="new-session-btn" style="padding:5px 10px" title="Start a fresh 3D dataset session">New session</button>
+        <a class="btn" id="export-btn" href="/dataset/export.zip" download>Download .zip</a>
+      </div>
+      <table><thead><tr><th>#</th><th>trigger</th><th>3D cloud / objs</th><th>Cosmos phase &amp; tags</th></tr></thead>
+        <tbody id="collect-rows"><tr><td colspan="4" class="muted">No 3D samples captured in this session yet.</td></tr></tbody></table>
+    </section>
+  </div>
+  <section class="cam" id="view3d-box">
+    <h2>3D view <small id="v3info">fused cameras in the arm's base frame · drag to rotate, scroll to zoom, right-drag to pan</small>
+      <label style="margin-left:auto"><input type="checkbox" id="v3truth" checked> true poses (replay)</label>
+      <label><input type="checkbox" id="v3follow" checked> live update</label></h2>
+    <div id="view3d" style="height:460px;border-radius:6px;overflow:hidden;background:#0b0d10;position:relative"></div>
+  </section>
+  <div id="cams"></div>
+  <div class="bottom">
+    <section class="cam">
+      <h2>Objects <small id="frame-info"></small></h2>
+      <table><thead><tr><th>#</th><th>label</th><th>position (m, arm base)</th><th>yaw</th><th>size (cm)</th><th>seen by</th><th>6D (FoundationPose)</th><th>error vs true (replay)</th></tr></thead>
+      <tbody id="objects"></tbody></table>
+      <p id="notes" class="muted"></p>
+    </section>
+    <section class="cam" id="plan-box">
+      <h2>Plan a pick-and-place <small>plans and shows a path only: nothing is sent to the robot</small></h2>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+        <label>object <select id="plan-obj"></select></label>
+        <label>arm <select id="plan-arm"><option value="auto">auto</option><option value="left">left</option><option value="right">right</option></select></label>
+        <label>put it at <input id="plan-target" style="width:110px" placeholder="free spot"></label>
+        <button class="primary" id="plan-btn">Plan</button> <button id="play-btn" disabled>Play in 3D</button>
+      </div>
+      <div id="plan-out" class="muted">Pick an object and press Plan. The path is drawn in the 3D view (green = feasible, orange = not), and Play moves the arm along it.</div>
+    </section>
+    <section class="cam">
+      <h2>Time per stage</h2>
+      <table><tbody id="timing"></tbody></table>
+    </section>
+  </div>
+</main>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+               "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const box = document.getElementById('view3d');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+box.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0d10);
+const camera = new THREE.PerspectiveCamera(50, 1, 0.01, 20);
+camera.up.set(0, 0, 1);                     // robot frames are z-up
+camera.position.set(-0.45, 0.35, 0.75);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0.45, -0.2, -0.16);
+controls.update();
+scene.add(new THREE.AxesHelper(0.15));      // the arm base: x red, y green, z blue
+const dynamic = new THREE.Group(); scene.add(dynamic);
+const COLORS = [0xe6194b, 0x3cb44b, 0xffe119, 0x0082c8, 0xf58230, 0x911eb4, 0x46f0f0, 0xf032e6];
+
+function resize() { const w = box.clientWidth, h = box.clientHeight; renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+new ResizeObserver(resize).observe(box); resize();
+renderer.setAnimationLoop(() => renderer.render(scene, camera));
+
+function label(text, color) {
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = 256; c.height = 48; g.font = '600 26px system-ui'; g.fillStyle = color; g.fillText(text, 4, 32);
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), depthTest: false }));
+  s.scale.set(0.12, 0.0225, 1); return s;
+}
+
+function boxLines(size, color, dashed) {
+  const geo = new THREE.EdgesGeometry(new THREE.BoxGeometry(...size));
+  const mat = dashed ? new THREE.LineDashedMaterial({ color, dashSize: 0.008, gapSize: 0.006 })
+                     : new THREE.LineBasicMaterial({ color });
+  const l = new THREE.LineSegments(geo, mat); if (dashed) l.computeLineDistances(); return l;
+}
+
+function cameraMarker(T, name) {
+  const m = new THREE.Matrix4().set(...T.flat());
+  const g = new THREE.Group(), s = 0.05;
+  const pts = [[0,0,0],[-s,-s*0.6,s*1.5],[0,0,0],[s,-s*0.6,s*1.5],[0,0,0],[s,s*0.6,s*1.5],[0,0,0],[-s,s*0.6,s*1.5],
+               [-s,-s*0.6,s*1.5],[s,-s*0.6,s*1.5],[s,-s*0.6,s*1.5],[s,s*0.6,s*1.5],[s,s*0.6,s*1.5],[-s,s*0.6,s*1.5],[-s,s*0.6,s*1.5],[-s,-s*0.6,s*1.5]];
+  const geo = new THREE.BufferGeometry().setFromPoints(pts.map(p => new THREE.Vector3(...p)));
+  g.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x8a94a3 })));
+  g.applyMatrix4(m);
+  const l = label(name, '#8a94a3'); l.position.setFromMatrixPosition(m); l.position.z += 0.03;
+  return [g, l];
+}
+
+let shownSeq = -1, busy = false, framedFor = null;
+async function update3d(force) {
+  if (busy || (!force && !document.getElementById('v3follow').checked)) return;
+  busy = true;
+  try {
+    const src = document.getElementById('source').value;
+    const sc = await (await fetch('/latest/scene3d?source=' + src)).json();
+    if (sc.seq === shownSeq && !force) return;
+    if (!sc.seq) { dynamic.clear(); document.getElementById('v3info').textContent = 'nothing received on this channel yet'; shownSeq = sc.seq; return; }
+    shownSeq = sc.seq;
+    dynamic.clear();
+    const info = document.getElementById('v3info');
+    if (!sc.points) {
+      info.textContent = 'no depth in the last frame set: nothing to show in 3D (the relay sends colour only). Run the sender with --replay to see it.';
+      return;
+    }
+    const buf = await (await fetch(`/latest/cloud.bin?source=${src}&s=${sc.seq}`)).arrayBuffer();
+    const n = Math.floor(buf.byteLength / 15), xyz = new Float32Array(buf, 0, n * 3), rgb = new Uint8Array(buf, n * 12, n * 3);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(rgb, 3, true));
+    dynamic.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.004, vertexColors: true })));
+    if (framedFor !== src) {  // first scene on this channel: look at it from above the arm base
+      geo.computeBoundingBox();  // frame the objects if any, else the whole cloud
+      const pts = sc.objects.length ? sc.objects.map(o => new THREE.Vector3(...o.pos_m)) : null;
+      const bb = pts ? new THREE.Box3().setFromPoints(pts) : geo.boundingBox;
+      const c = bb.getCenter(new THREE.Vector3()), size = bb.getSize(new THREE.Vector3());
+      const r = Math.max(size.x, size.y) + 0.35;
+      controls.target.copy(c);
+      camera.position.set(c.x - 0.9 * r, c.y + 0.35 * r, c.z + 0.9 * r);
+      controls.update(); framedFor = src;
+    }
+    sc.cameras.forEach(c => dynamic.add(...cameraMarker(c.T, c.name)));
+    sc.objects.forEach((o, i) => {
+      const col = COLORS[i % COLORS.length], b = boxLines(o.size_m, col, false);
+      b.position.set(...o.pos_m);
+      const [w, x, y, z] = o.quat_wxyz; b.quaternion.set(x, y, z, w);
+      b.add(new THREE.AxesHelper(Math.max(...o.size_m) * 0.8));
+      dynamic.add(b);
+      if (o.pose6d) {  // FoundationPose's full 6D fit of the same shape, in cyan
+        const f = boxLines(o.size_m, o.pose6d.check === 'ok' ? 0x22d3ee : 0x4b5563, o.pose6d.check !== 'ok'), R = o.pose6d.R;
+        f.applyMatrix4(new THREE.Matrix4().set(R[0][0], R[0][1], R[0][2], o.pose6d.pos_m[0],
+          R[1][0], R[1][1], R[1][2], o.pose6d.pos_m[1], R[2][0], R[2][1], R[2][2], o.pose6d.pos_m[2], 0, 0, 0, 1));
+        dynamic.add(f);
+      }
+      const l = label(`${o.id} ${o.label}`, '#' + col.toString(16).padStart(6, '0'));
+      l.position.set(o.pos_m[0], o.pos_m[1], o.pos_m[2] + o.size_m[2] / 2 + 0.03); dynamic.add(l);
+    });
+    if (sc.truth && document.getElementById('v3truth').checked) sc.truth.forEach(t => {
+      const b = boxLines(t.size_m, 0xffffff, true);
+      b.position.set(...t.pos_m); b.rotation.z = t.yaw_deg * Math.PI / 180; dynamic.add(b);
+    });
+    if (sc.free_spot) {
+      const r = sc.free_spot.free_radius_m, ring = new THREE.Mesh(new THREE.RingGeometry(r * 0.92, r, 48),
+        new THREE.MeshBasicMaterial({ color: 0xff4040, side: THREE.DoubleSide }));
+      ring.position.set(...sc.free_spot.pos_m); ring.position.z += 0.002; dynamic.add(ring);
+    }
+    info.textContent = `${n.toLocaleString()} points from ${sc.cameras.map(c => c.name).join(', ')} · ${sc.objects.length} objects` +
+      (sc.truth ? ' · dashed white = true pose' : '') + ' · red ring = free spot';
+    renderer.render(scene, camera);  // draw now, even if the animation loop is paused (hidden tab)
+  } finally { busy = false; }
+}
+document.getElementById('v3truth').onchange = () => update3d(true);
+document.getElementById('source').addEventListener('change', () => update3d(true));
+window.addEventListener('pose-rerun', () => update3d(true));
+setInterval(update3d, 700); update3d(true);
+
+// --- planned path: its own group, kept across scene updates until the next plan
+const planGroup = new THREE.Group(); scene.add(planGroup);
+let planArm = null, planChains = [], playT0 = null;
+function armLine(points, color, opacity) {
+  const g = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
+  return new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity, linewidth: 2 }));
+}
+window.addEventListener('pose-plan', e => {
+  const p = e.detail;
+  planGroup.clear(); planArm = null; playT0 = null; planChains = p.arm_chains || [];
+  if (p.tcp && p.tcp.length > 1) planGroup.add(armLine(p.tcp, p.feasible ? 0x34d399 : 0xf59e0b, 1));
+  (p.waypoints || []).forEach(w => {
+    const i = p.t.findIndex(t => t >= w.t - 1e-6); const at = p.tcp[i >= 0 ? i : p.tcp.length - 1];
+    if (!at) return;
+    const s = new THREE.Mesh(new THREE.SphereGeometry(0.008), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    s.position.set(...at); planGroup.add(s);
+    const l = label(w.name, '#d1d5db'); l.position.set(at[0], at[1], at[2] + 0.025); planGroup.add(l);
+  });
+  if (planChains.length) {
+    planGroup.add(armLine(planChains[0].points, 0x9ca3af, 0.5));  // where the arm starts
+    planArm = armLine(planChains[0].points, 0x34d399, 1); planGroup.add(planArm);
+  }
+  renderer.render(scene, camera);
+});
+window.addEventListener('pose-plan-play', () => { if (planChains.length) playT0 = performance.now(); });
+window.addEventListener('pose-plan-clear', () => { planGroup.clear(); planArm = null; planChains = []; renderer.render(scene, camera); });
+setInterval(() => {  // play: step through the arm poses at 4x real time
+  if (playT0 === null || !planArm) return;
+  const t = (performance.now() - playT0) / 1000 * 4, last = planChains[planChains.length - 1];
+  const c = planChains.find(c => c.t >= t) || last;
+  planArm.geometry.setFromPoints(c.points.map(p => new THREE.Vector3(...p)));
+  if (c === last) playT0 = null;
+  renderer.render(scene, camera);
+}, 50);
+</script>
+<script>
+const $ = s => document.querySelector(s);
+let seq = -1, models = [], editing = false;
+const source = () => $('#source').value;
+$('#source').addEventListener('change', () => { seq = -1; $('#cams').dataset.views = ''; $('#cams').innerHTML = ''; poll(); });  // editing: user changed the controls, not yet applied
+
+async function j(url, opts) { const r = await fetch(url, opts); if (!r.ok) throw new Error(await r.text()); return r.json(); }
+
+async function loadModels() {
+  const m = await j('/models');
+  models = m.models;
+  const sel = $('#model'), cur = m.current.model;
+  const names = models.map(x => x.name).join();
+  if (sel.dataset.names !== names) {  // build the list once (or when models change)
+    sel.innerHTML = models.map(x => `<option value="${x.name}">${x.name}</option>`).join('');
+    sel.dataset.names = names; sel.value = cur;
+  }
+  const smList = m.stream_models || [];
+  const vsel = $('#vlm-model'), vcur = m.current.vlm_model || 'cosmos3-edge';
+  const vnames = smList.map(x => x.name).join();
+  if (vsel.dataset.names !== vnames && smList.length) {
+    vsel.innerHTML = smList.map(x => `<option value="${x.name}">${x.name}</option>`).join('');
+    vsel.dataset.names = vnames; vsel.value = vcur;
+  }
+  if (!editing) {
+    sel.value = cur; $('#prompts').value = m.current.prompts.join(', '); $('#pose6d').value = m.current.pose6d || 'off';
+    $('#vlm-mode').value = m.current.vlm_mode || 'off'; if (smList.length) vsel.value = vcur;
+    $('#vlm-goal').value = m.current.vlm_goal || '';
+    $('#collect-mode').value = m.current.collect_mode || 'off';
+    $('#collect-session').value = m.current.collect_session || '';
+  }
+  const me = models.find(x => x.name === cur) || {};
+  const state = me.error ? `<span class="pill bad">error</span> ${me.error.slice(0, 120)}`
+              : me.loaded ? `<span class="pill ok">loaded</span> on ${me.device}${me.load_s != null ? `, ${me.load_s}s to load` : ''}`
+              : `<span class="pill">loading on first use…</span>`;
+  const h = await j('/health');
+  const gpu = h.gpus.map(g => `${g.name.replace('NVIDIA ', '')}: ${g.used_gb}/${g.total_gb} GB`).join(' · ') || 'no GPU';
+  const fp = h.foundationpose || {};
+  const fpState = !fp.running ? `<span class="pill bad">not running</span>`
+                : fp.loaded ? `<span class="pill ok">loaded</span> weights ${(fp.weights || []).length}/2`
+                : `<span class="pill">ready, loads on first use</span>`;
+  const active6d = m.current.pose6d || 'off';
+  const sme = (h.stream_models || smList).find(x => x.name === vcur) || {};
+  const vmode = m.current.vlm_mode || 'off';
+  const vState = sme.error ? `<span class="pill bad">error</span> ${sme.error.slice(0, 80)}`
+               : sme.loading ? `<span class="pill">loading…</span>`
+               : sme.loaded ? `<span class="pill ok">loaded</span>` : `<span class="pill">loads on use</span>`;
+  const ds = h.dataset || {};
+  $('#status').innerHTML = `${me.description || ''}<br>${state} · ${gpu}<br>FoundationPose (6D): ${fpState} · ${active6d === 'off' ? 'off' : active6d} · Stream AI (${vcur}): ${vState} (${vmode}) · 3D data: ${ds.count || 0} samples${editing ? ' · <span class="pill">unapplied edits</span>' : ''}`;
+}
+
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+$('#model').onchange = $('#pose6d').onchange = $('#vlm-mode').onchange = $('#vlm-model').onchange =
+  $('#collect-mode').onchange = $('#prompts').oninput = $('#vlm-goal').oninput = $('#collect-session').oninput = () => { editing = true; };
+
+async function applySettings() {
+  editing = false;
+  await j('/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      model: $('#model').value, prompts: $('#prompts').value, pose6d: $('#pose6d').value,
+      vlm_mode: $('#vlm-mode').value, vlm_model: $('#vlm-model').value, vlm_goal: $('#vlm-goal').value,
+      collect_mode: $('#collect-mode').value, collect_session: $('#collect-session').value,
+      collect_source: source(),
+    })});
+  await loadModels();
+}
+$('#apply').onclick = () => applySettings();
+$('#describe-btn').onclick = async () => {
+  $('#describe-btn').disabled = true; $('#describe-btn').textContent = 'Checking…';
+  try {
+    if (editing) await applySettings();
+    const s = await j('/describe?source=' + source(), {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({goal: $('#vlm-goal').value, vlm_model: $('#vlm-model').value})});
+    renderStream(s, null);
+  } catch (e) { renderStream(null, e.message); }
+  $('#describe-btn').disabled = false; $('#describe-btn').textContent = 'Check stream now';
+};
+$('#snap-btn').onclick = async () => {
+  $('#snap-btn').disabled = true;
+  try {
+    if (editing) await applySettings();
+    const r = await j('/dataset/snap?source=' + source(), {method: 'POST'});
+    renderDataset(r.dataset);
+  } catch (e) { $('#collect-meta').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  $('#snap-btn').disabled = false;
+};
+$('#new-session-btn').onclick = async () => {
+  const r = await j('/dataset/reset', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  editing = false; $('#collect-session').value = r.session; renderDataset(r); loadModels();
+};
+
+function renderStream(s, err) {
+  if (err && !s) {
+    $('#stream-body').innerHTML = `<span class="err">${esc(err)}</span>`;
+    return;
+  }
+  if (!s) return;
+  const worthy = s.collect_worthy ? `<span class="pill ok">collect-worthy</span>` : `<span class="pill">skip / static</span>`;
+  const ready = s.ready_to_act ? `<span class="pill ok">loop ready</span>` : `<span class="pill bad">hold / check</span>`;
+  $('#stream-meta').innerHTML = `<span class="pill ok">${esc(s.phase || 'active')}</span> ${worthy} ${ready} · ${esc(s.model)} · ${s.ms} ms${s.window_s ? ` · Δt ${s.window_s}s` : ''}${s.seq ? ` · set #${s.seq}` : ''}`;
+  const tags = (s.data_tags || []).map(t => `<span class="pill">${esc(t)}</span>`).join(' ');
+  const cot = s.reasoning ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer">Cosmos 3 chain-of-thought (&lt;think&gt;)</summary><pre style="white-space:pre-wrap;font-size:12px;color:var(--dim);margin:6px 0 0">${esc(s.reasoning)}</pre></details>` : '';
+  $('#stream-body').innerHTML = `${err ? `<div class="err">${esc(err)}</div>` : ''}
+    <dl class="kv">
+      <dt>What's happening</dt><dd>${esc(s.summary)}</dd>
+      ${s.arms_and_human ? `<dt>Arms &amp; human</dt><dd>${esc(s.arms_and_human)}</dd>` : ''}
+      <dt>Stream changes</dt><dd>${esc(s.changes || s.delta_3d)}</dd>
+      ${s.risks_or_limits ? `<dt>Limits / alerts</dt><dd>${esc(s.risks_or_limits)}</dd>` : ''}
+      ${s.next_step ? `<dt>Next loop step</dt><dd>${esc(s.next_step)}</dd>` : ''}
+      ${tags ? `<dt>3D dataset tags</dt><dd>${tags}</dd>` : ''}
+    </dl>${cot}`;
+}
+
+function renderDataset(ds) {
+  if (!ds) return;
+  $('#collect-meta').innerHTML = `<span class="pill ${ds.mode !== 'off' ? 'ok' : ''}">${esc(ds.mode)}</span> · <b>${ds.count}</b> samples (${ds.size_mb} MB) in <code>${esc(ds.session)}</code>`;
+  const rows = ds.recent || [];
+  $('#collect-rows').innerHTML = rows.length ? rows.slice(0, 6).map(r => `<tr>
+    <td>#${esc(r.sample_id)}</td>
+    <td>${esc(r.trigger)}</td>
+    <td>${(r.points_3d || 0).toLocaleString()} pts · ${r.n_objects} objs${r.named && r.named.length ? ` (${esc(r.named.join(', '))})` : ''}</td>
+    <td>${r.phase ? `<span class="pill">${esc(r.phase)}</span> ` : ''}${(r.tags || []).slice(0, 3).map(t => `<span class="pill">${esc(t)}</span>`).join(' ')}</td>
+  </tr>`).join('') : `<tr><td colspan="4" class="muted">No 3D samples captured in this session yet. Click <b>Snap 3D frame</b> or switch 3D Data Collector to <b>smart auto</b>.</td></tr>`;
+}
+$('#rerun').onclick = async () => {
+  $('#rerun').disabled = true;
+  try {
+    if (editing) await applySettings();
+    await j('/rerun?source=' + source(), {method: 'POST'});
+  } catch (e) { $('#notes').innerHTML = `<span class="err">${e.message}</span>`; }
+  $('#rerun').disabled = false; poll(); window.dispatchEvent(new Event('pose-rerun'));
+};
+
+function camBlock(cam) {
+  return `<section class="cam" id="cam-${cam}"><h2>${cam} camera <small class="sub"></small></h2>
+    <div class="row">
+      <figure><img data-kind="input"><figcaption>Input: colour</figcaption></figure>
+      <figure><img data-kind="depth"><figcaption>Input: depth (near = blue, far = red)</figcaption></figure>
+      <figure><img data-kind="output"><figcaption class="outcap"></figcaption></figure>
+    </div></section>`;
+}
+
+function swapImage(img, url) {
+  // load the new picture off-screen, then swap: no blank flash between frames
+  const next = new Image();
+  next.onload = () => { img.src = next.src; };
+  next.src = url;
+}
+
+function updateCam(cam, r) {
+  const el = document.getElementById(`cam-${cam}`);
+  const skipped = (r.skipped || {})[cam];
+  const dets = (r.detections_2d || {})[cam] || [];
+  el.querySelector('.sub').textContent = `${skipped ? 'skipped in 3D: ' + skipped : ''}${dets.length ? ` · ${dets.length} masks from ${r.model}` : ''}`;
+  el.querySelector('.outcap').textContent = `Output: ${r.mode === '3d' && !skipped ? 'objects + top-down table map (red circle = free spot)' : 'model masks (2D)'}`;
+  el.querySelectorAll('img').forEach(img => swapImage(img, `/latest/${cam}/${img.dataset.kind}.jpg?source=${r.source || 'live'}&s=${r.seq}`));
+}
+
+function truthErr(o, truth) {
+  if (!truth) return '';
+  const t = truth.reduce((a, b) => Math.hypot(b.pos_m[0] - o.pos_m[0], b.pos_m[1] - o.pos_m[1]) <
+                                   Math.hypot(a.pos_m[0] - o.pos_m[0], a.pos_m[1] - o.pos_m[1]) ? b : a);
+  const d = Math.hypot(t.pos_m[0] - o.pos_m[0], t.pos_m[1] - o.pos_m[1], t.pos_m[2] - o.pos_m[2]) * 1000;
+  let dy = ((o.yaw_deg - t.yaw_deg) % 90 + 135) % 90 - 45;  // boxes: 90-degree symmetric enough for cubes
+  if (Math.abs(t.size_m[0] - t.size_m[1]) > 0.01) dy = ((o.yaw_deg - t.yaw_deg) % 180 + 270) % 180 - 90;
+  return `${t.label}: ${d.toFixed(1)} mm, ${Math.abs(dy).toFixed(1)}°`;
+}
+
+function render(r) {
+  fillPlanObjects(r);
+  const cams = $('#cams');
+  if (cams.dataset.views !== r.views.join()) {  // rebuild only when the set of cameras changes
+    cams.innerHTML = r.views.map(camBlock).join('');
+    cams.dataset.views = r.views.join();
+  }
+  r.views.forEach(c => updateCam(c, r));
+  $('#frame-info').textContent = `set #${r.seq} · ${r.model}${r.prompts.length ? ' (' + r.prompts.join(', ') + ')' : ''} · ${r.mode.toUpperCase()}${r.skew_ms != null ? ` · camera skew ${r.skew_ms} ms` : ''}`;
+  $('#objects').innerHTML = (r.objects || []).map(o => `<tr><td>${o.id}</td><td>${o.label}</td>
+      <td>${o.pos_m.map(v => v.toFixed(3)).join(', ')}</td><td>${o.yaw_deg.toFixed(0)}°</td>
+      <td>${o.size_m.map(v => (v * 100).toFixed(1)).join(' × ')}</td><td>${(o.seen_by || []).join(', ')}</td>
+      <td>${o.pose6d ? `<span class="${o.pose6d.check === 'ok' ? '' : 'muted'}" title="${o.pose6d.check}">tilt ${o.pose6d.tilt_deg}° · moved ${o.pose6d.moved_mm} mm · ${o.pose6d.ms} ms${o.pose6d.check === 'ok' ? '' : ' (unsure)'}</span>` : ''}</td>
+      <td>${truthErr(o, r.truth)}</td></tr>`).join('')
+    || `<tr><td colspan="8" class="muted">${r.mode === '2d' ? 'No 3D poses: the cameras sent no depth. 2D masks are shown above.' : 'No objects found.'}</td></tr>`;
+  const notes = [];
+  if (r.model_error) notes.push(`<span class="err">${r.model_error}</span>`);
+  if (r.pose6d_error) notes.push(`<span class="err">6D: ${r.pose6d_error}</span>`);
+  if (r.pose6d_mode && r.pose6d_mode !== 'off') {
+    notes.push(r.model === 'depth'
+      ? `6D (${r.pose6d_mode}): skipped in depth-only mode because objects have no class names (use gdino-sam2 to name box/mesh objects)`
+      : `6D by FoundationPose (${r.pose6d_mode}) for box-shaped objects and ones with a mesh: cyan boxes in outputs & 3D, grey dashed when unsure`);
+  }
+  if (r.error_3d) notes.push(`<span class="err">3D: ${r.error_3d}</span>`);
+  if (r.free_spot) notes.push(`Free spot: (${r.free_spot.pos_m.map(v => v.toFixed(2)).join(', ')}) m, ${(r.free_spot.free_radius_m * 100).toFixed(0)} cm clear`);
+  if (r.table) notes.push(`Table at ${r.table.height_m} m, fit ${(r.table.fit_rms_m * 1000).toFixed(1)} mm RMS`);
+  $('#notes').innerHTML = notes.join(' · ');
+  const t = r.timing_ms || {}, max = Math.max(1, ...Object.values(t));
+  $('#timing').innerHTML = Object.entries(t).map(([k, v]) => `<tr><td>${k.replace(/_ms$/, '').replace(/_/g, ' ')}</td>
+      <td style="width:50%"><div class="bar" style="width:${100 * v / max}%"></div></td><td>${v} ms</td></tr>`).join('');
+}
+
+let pollFails = 0;
+function fillPlanObjects(r) {
+  const sel = $('#plan-obj'), keep = sel.value;
+  const opts = (r.objects || []).map(o => `<option value="${o.id}">${o.id} ${o.label}</option>`).join('');
+  if (sel.dataset.opts !== opts) { sel.innerHTML = opts; sel.dataset.opts = opts; if (keep) sel.value = keep; }
+}
+$('#plan-btn').onclick = async () => {
+  const id = parseInt($('#plan-obj').value), tgt = $('#plan-target').value.trim();
+  if (isNaN(id)) return;
+  const body = {object_id: id, arm: $('#plan-arm').value};
+  if (tgt) body.target_xy = tgt.split(/[ ,]+/).map(Number).slice(0, 2);
+  $('#plan-btn').disabled = true; $('#plan-out').textContent = 'planning…';
+  try {
+    const p = await j('/plan?source=' + source(), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const c = p.min_clearance_m || {}, cm = v => v == null ? '–' : (v * 100).toFixed(1) + ' cm';
+    $('#plan-out').innerHTML =
+      `<b style="color:${p.feasible ? '#34d399' : '#f59e0b'}">${p.feasible ? 'Feasible' : 'Not feasible'}</b> · ${p.arm} arm · ` +
+      (p.t.length ? `${p.t[p.t.length - 1].toFixed(1)} s at the station's speed limit · ` : '') + `planned in ${p.ms} ms` +
+      (p.t.length ? `<br>closest: table ${cm(c.table)}, other objects ${cm(c.objects)}, other arm ${cm(c.other_arm)}` : '') +
+      (p.reasons.length ? `<br><span class="err">${p.reasons.join('<br>')}</span>` : '') +
+      (p.warnings.length ? `<br><span class="muted">${p.warnings.join('<br>')}</span>` : '') +
+      (p.waypoints.length ? `<br>steps: ${p.waypoints.map(w => `${w.name} (${w.t}s)`).join(' → ')}` : '');
+    $('#play-btn').disabled = !p.arm_chains.length;
+    window.dispatchEvent(new CustomEvent('pose-plan', {detail: p}));
+  } catch (e) { $('#plan-out').innerHTML = `<span class="err">${e.message}</span>`; }
+  $('#plan-btn').disabled = false;
+};
+$('#play-btn').onclick = () => window.dispatchEvent(new Event('pose-plan-play'));
+$('#source').addEventListener('change', () => { $('#plan-out').textContent = 'Pick an object and press Plan.'; $('#play-btn').disabled = true; window.dispatchEvent(new Event('pose-plan-clear')); });
+
+async function poll() {
+  try {
+    const l = await j('/latest?source=' + source());
+    if (pollFails >= 3) loadModels();
+    pollFails = 0;
+    for (const o of $('#source').options) o.textContent = o.textContent.replace(/ [·] .*$/, '') + (l.sources[o.value] ? ' · receiving' : ' · idle');
+    if (l.stream || l.stream_error) renderStream(l.stream, l.stream_error);
+    if (l.dataset) renderDataset(l.dataset);
+    if (l.result && l.seq !== seq) { seq = l.seq; render(l.result); }
+    else if (!l.result && !$('#cams').dataset.views) $('#cams').innerHTML = '<section class="cam muted">Nothing on this channel yet. Live: python -m robohack.pose.live --cameras top,left,right --cloud http://127.0.0.1:8700 · Replay: add --replay</section>';
+  } catch (e) { if (++pollFails >= 3) $('#status').textContent = 'server unreachable'; }
+}
+loadModels(); poll();
+setInterval(poll, 400); setInterval(loadModels, 3000);
+</script>
+</body>
+</html>

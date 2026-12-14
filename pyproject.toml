@@ -9,6 +9,29 @@ dependencies = [
     "pillow>=10",
 ]
 
+[project.optional-dependencies]
+pose = [
+    "scipy>=1.11",
+]
+cloud = [
+    "fastapi>=0.110",
+    "scipy>=1.11",
+    "uvicorn>=0.29",
+]
+cloud-gpu = [
+    "robohack[cloud]",
+    "accelerate>=0.30",
+    "torch>=2.7",
+    "torchvision>=0.22",
+    "transformers>=4.56",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
+]
