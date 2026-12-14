@@ -17,7 +17,7 @@ Usage (from ~/openpi):
 Anything after the config name is passed to openpi's training CLI (tyro overrides).
 """
 import dataclasses
-import importlib.util
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -72,11 +72,13 @@ for cfg in CONFIGS:
     C._CONFIGS_DICT[cfg.name] = cfg
 
 
+# openpi's scripts must be importable by name: its data-loader workers are spawned processes that
+# re-import the classes they receive (e.g. compute_norm_stats.RemoveStrings).
+sys.path.insert(0, str(OPENPI / 'scripts'))
+
+
 def load_script(name):
-    spec = importlib.util.spec_from_file_location(name, OPENPI / 'scripts' / f'{name}.py')
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return importlib.import_module(name)
 
 
 def main():
