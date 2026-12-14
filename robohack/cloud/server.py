@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import threading
 import time
 import zipfile
@@ -37,7 +38,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
 from PIL import Image, ImageDraw
 
-from robohack.cloud import models
+from robohack.cloud import models, pose6d
 from robohack.pose.calib import StationCalib
 from robohack.pose.camera import RGBD
 from robohack.pose.fuse import perceive_request
@@ -48,7 +49,8 @@ CALIB = StationCalib()
 MAX_BODY = 64 * 1024 * 1024
 PAGE = Path(__file__).with_name("demo.html")
 
-_settings = {"model": models.DEFAULT_MODEL, "prompts": ["cube", "apple", "screwdriver", "hex key", "button"]}
+_settings = {"model": models.DEFAULT_MODEL, "prompts": ["cube", "apple", "screwdriver", "hex key", "button"],
+             "pose6d": os.environ.get("ROBOHACK_POSE6D", "off")}
 _SOURCES: dict[str, dict] = {}  # "live", "replay", ...: each keeps its own latest result
 _seq = 0
 
@@ -188,6 +190,11 @@ def _run(files: dict[str, bytes | RGBD], request: dict) -> dict:
     else:
         out["skipped"] = {c: "no depth (relay in RGB-only mode)" for c in frames}
     timings["geometry_ms"] = round((time.perf_counter() - t) * 1e3, 1)
+    mode6d = request.get("pose6d") or _settings["pose6d"]
+    if scene is not None and mode6d != "off":
+        arm, joints = request.get("arm", "left"), request.get("joints")
+        pose6d.add_6d(out, fused, scene, lambda cam: CALIB.base_T_camera(cam, arm, joints), mode6d)
+    out["pose6d_mode"] = mode6d
 
     out["views"] = sorted(frames)  # every camera received, with or without depth
     out["model"] = model.name if use_model or model.name == "depth" else "depth"
@@ -254,10 +261,16 @@ async def set_settings(request: Request):
         except KeyError as e:
             raise HTTPException(400, str(e))
         _settings["model"] = m.name
+        if not m.loaded:
+            m.error = None  # choosing it again retries a failed load (e.g. after gaining access)
         threading.Thread(target=m.ensure_loaded, daemon=True).start()
     if "prompts" in body:
         p = body["prompts"]
         _settings["prompts"] = [s.strip() for s in (p.split(",") if isinstance(p, str) else p) if s.strip()]
+    if "pose6d" in body:
+        if body["pose6d"] not in pose6d.MODES:
+            raise HTTPException(400, f"pose6d must be one of {pose6d.MODES}")
+        _settings["pose6d"] = body["pose6d"]
     return _settings
 
 

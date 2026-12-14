@@ -162,3 +162,63 @@ def test_detector_labels_map_back_to_prompts():
     assert m("red cube", prompts) == "red cube"
     assert m("cube", prompts) == "red cube"
     assert m("table", prompts) == "table"
+
+
+def test_pose6d_sends_box_objects_and_maps_poses_back(monkeypatch):
+    """With a stand-in FoundationPose service that returns the starting pose unchanged,
+    box-shaped objects get a pose6d equal to their depth pose; others get none."""
+    import io as _io
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from robohack.cloud import pose6d
+    from robohack.pose import replay
+    from robohack.pose.calib import StationCalib
+    from robohack.pose.fuse import perceive_request
+
+    seen = {}
+
+    class Echo(BaseHTTPRequestHandler):
+        def do_POST(self):
+            z = np.load(_io.BytesIO(self.rfile.read(int(self.headers["Content-Length"]))))
+            meta = _json.loads(str(z["meta"]))
+            seen["n"], seen["masks"] = len(meta["objects"]), z["masks"].shape
+            res = {"results": [{"key": o["key"], "mode": o["mode"], "pose_cam": o["init_cam"], "ms": 1.0}
+                               for o in meta["objects"]]}
+            body = _json.dumps(res).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), Echo)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    monkeypatch.setattr(pose6d, "URL", f"http://127.0.0.1:{srv.server_port}")
+    calib = StationCalib()
+    frames, joints, truth = replay.frames(("top",), t=0.0, calib=calib)
+    out, fused, scene = perceive_request(frames, {"arm": "left", "mask_arms": False}, calib)
+    for i, o in enumerate(out["objects"]):  # name them as a model would
+        o["label"] = "red cube" if i == 0 else "apple"
+    pose6d.add_6d(out, fused, scene, lambda cam: calib.base_T_camera(cam, "left"), "refine")
+    srv.shutdown()
+    assert seen["n"] == 1 and seen["masks"][0] == 1
+    with6d = [o for o in out["objects"] if "pose6d" in o]
+    assert len(with6d) == 1 and with6d[0]["label"] == "red cube"
+    p = with6d[0]["pose6d"]
+    assert p["moved_mm"] < 0.5 and p["tilt_deg"] < 0.5 and p["shape"] == "box"
+
+
+def test_canonical_box_rotation_undoes_symmetric_flips():
+    from robohack.cloud.pose6d import canonical_box_rotation
+    from scipy.spatial.transform import Rotation
+
+    ref = Rotation.from_euler("z", 30, degrees=True).as_matrix()
+    flip = Rotation.from_euler("x", 180, degrees=True).as_matrix()
+    quarter = Rotation.from_euler("z", 90, degrees=True).as_matrix()
+    box, cube = np.array([0.08, 0.03, 0.03]), np.array([0.05, 0.05, 0.05])
+    assert np.allclose(canonical_box_rotation(ref @ flip, ref, box), ref, atol=1e-6)
+    assert np.allclose(canonical_box_rotation(ref @ quarter, ref, cube), ref, atol=1e-6)
+    tilted = ref @ Rotation.from_euler("y", 20, degrees=True).as_matrix()  # a real tilt stays
+    assert np.allclose(canonical_box_rotation(tilted @ flip, ref, box), tilted, atol=1e-6)

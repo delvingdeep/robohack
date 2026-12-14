@@ -38,6 +38,7 @@
   <h1>robohack perception</h1>
   <div><label for="source">Frames</label><br><select id="source"><option value="live">Live cameras</option><option value="replay">Replay (synthetic, with depth)</option></select></div>
   <div><label for="model">Model</label><br><select id="model"></select></div>
+  <div><label for="pose6d">Full 6D (FoundationPose)</label><br><select id="pose6d"><option value="off">off</option><option value="refine">refine depth boxes (fast)</option><option value="register">full search (slow)</option></select></div>
   <div><label for="prompts">Objects to find (comma separated)</label><br><input id="prompts"></div>
   <div><br><button class="primary" id="apply">Apply</button> <button id="rerun" title="Run the last frames again with the current model">Re-run last frames</button></div>
   <div id="status">connecting…</div>
@@ -53,7 +54,7 @@
   <div class="bottom">
     <section class="cam">
       <h2>Objects <small id="frame-info"></small></h2>
-      <table><thead><tr><th>#</th><th>label</th><th>position (m, arm base)</th><th>yaw</th><th>size (cm)</th><th>seen by</th><th>error vs true (replay)</th></tr></thead>
+      <table><thead><tr><th>#</th><th>label</th><th>position (m, arm base)</th><th>yaw</th><th>size (cm)</th><th>seen by</th><th>6D (FoundationPose)</th><th>error vs true (replay)</th></tr></thead>
       <tbody id="objects"></tbody></table>
       <p id="notes" class="muted"></p>
     </section>
@@ -146,6 +147,12 @@ async function update3d(force) {
       const [w, x, y, z] = o.quat_wxyz; b.quaternion.set(x, y, z, w);
       b.add(new THREE.AxesHelper(Math.max(...o.size_m) * 0.8));
       dynamic.add(b);
+      if (o.pose6d) {  // FoundationPose's full 6D fit of the same shape, in cyan
+        const f = boxLines(o.size_m, o.pose6d.check === 'ok' ? 0x22d3ee : 0x4b5563, o.pose6d.check !== 'ok'), R = o.pose6d.R;
+        f.applyMatrix4(new THREE.Matrix4().set(R[0][0], R[0][1], R[0][2], o.pose6d.pos_m[0],
+          R[1][0], R[1][1], R[1][2], o.pose6d.pos_m[1], R[2][0], R[2][1], R[2][2], o.pose6d.pos_m[2], 0, 0, 0, 1));
+        dynamic.add(f);
+      }
       const l = label(`${o.id} ${o.label}`, '#' + col.toString(16).padStart(6, '0'));
       l.position.set(o.pos_m[0], o.pos_m[1], o.pos_m[2] + o.size_m[2] / 2 + 0.03); dynamic.add(l);
     });
@@ -183,7 +190,7 @@ async function loadModels() {
     sel.innerHTML = models.map(x => `<option value="${x.name}">${x.name}</option>`).join('');
     sel.dataset.names = names; sel.value = cur;
   }
-  if (!editing) { sel.value = cur; $('#prompts').value = m.current.prompts.join(', '); }
+  if (!editing) { sel.value = cur; $('#prompts').value = m.current.prompts.join(', '); $('#pose6d').value = m.current.pose6d || 'off'; }
   const me = models.find(x => x.name === cur) || {};
   const state = me.error ? `<span class="pill bad">error</span> ${me.error.slice(0, 120)}`
               : me.loaded ? `<span class="pill ok">loaded</span> on ${me.device}${me.load_s != null ? `, ${me.load_s}s to load` : ''}`
@@ -193,11 +200,11 @@ async function loadModels() {
   $('#status').innerHTML = `${me.description || ''}<br>${state} · ${gpu}`;
 }
 
-$('#model').onchange = $('#prompts').oninput = () => { editing = true; };
+$('#model').onchange = $('#pose6d').onchange = $('#prompts').oninput = () => { editing = true; };
 $('#apply').onclick = async () => {
   editing = false;
   await j('/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({model: $('#model').value, prompts: $('#prompts').value})});
+    body: JSON.stringify({model: $('#model').value, prompts: $('#prompts').value, pose6d: $('#pose6d').value})});
   loadModels();
 };
 $('#rerun').onclick = async () => {
@@ -252,10 +259,13 @@ function render(r) {
   $('#objects').innerHTML = (r.objects || []).map(o => `<tr><td>${o.id}</td><td>${o.label}</td>
       <td>${o.pos_m.map(v => v.toFixed(3)).join(', ')}</td><td>${o.yaw_deg.toFixed(0)}°</td>
       <td>${o.size_m.map(v => (v * 100).toFixed(1)).join(' × ')}</td><td>${(o.seen_by || []).join(', ')}</td>
+      <td>${o.pose6d ? `<span class="${o.pose6d.check === 'ok' ? '' : 'muted'}" title="${o.pose6d.check}">tilt ${o.pose6d.tilt_deg}° · moved ${o.pose6d.moved_mm} mm · ${o.pose6d.ms} ms${o.pose6d.check === 'ok' ? '' : ' (unsure)'}</span>` : ''}</td>
       <td>${truthErr(o, r.truth)}</td></tr>`).join('')
-    || `<tr><td colspan="7" class="muted">${r.mode === '2d' ? 'No 3D poses: the cameras sent no depth. 2D masks are shown above.' : 'No objects found.'}</td></tr>`;
+    || `<tr><td colspan="8" class="muted">${r.mode === '2d' ? 'No 3D poses: the cameras sent no depth. 2D masks are shown above.' : 'No objects found.'}</td></tr>`;
   const notes = [];
   if (r.model_error) notes.push(`<span class="err">${r.model_error}</span>`);
+  if (r.pose6d_error) notes.push(`<span class="err">6D: ${r.pose6d_error}</span>`);
+  if (r.pose6d_mode && r.pose6d_mode !== 'off') notes.push(`6D by FoundationPose (${r.pose6d_mode}) for box-shaped objects and ones with a mesh: cyan boxes in 3D, grey dashed when unsure`);
   if (r.error_3d) notes.push(`<span class="err">3D: ${r.error_3d}</span>`);
   if (r.free_spot) notes.push(`Free spot: (${r.free_spot.pos_m.map(v => v.toFixed(2)).join(', ')}) m, ${(r.free_spot.free_radius_m * 100).toFixed(0)} cm clear`);
   if (r.table) notes.push(`Table at ${r.table.height_m} m, fit ${(r.table.fit_rms_m * 1000).toFixed(1)} mm RMS`);

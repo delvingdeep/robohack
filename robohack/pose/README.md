@@ -107,6 +107,29 @@ Synthetic scene, three boxes, 1 mm depth noise (`tests/test_pose_synthetic.py`):
 * Depth alone cannot separate parts thinner than ~8 mm from the table, and transparent
   surfaces read badly. Use the cloud models (masks) for those.
 
+## Full 6D with FoundationPose (optional)
+
+The depth step gives upright boxes (position, yaw, size). FoundationPose (NVlabs, CVPR 2024,
+NVIDIA non-commercial licence) fits a known shape to the image and depth and returns the
+full rotation, tilt included. It runs as its own service next to the cloud server
+(`robohack/cloud/foundationpose_service.py`, setup in `robohack/cloud/setup_foundationpose.sh`)
+and is switched on per request or on the demo page ("Full 6D"):
+
+- `refine`: start from each depth box and refine it: ~40-130 ms per object on an RTX PRO 6000.
+- `register`: search all rotations from the object's mask: ~0.4-0.6 s per object.
+
+Shapes: objects named like cube/block/box/brick/rack are modelled as boxes of their measured
+size; others need a mesh in `robohack/assets/meshes/` (see the README there).
+
+Measured 2026-12-13:
+- Replay (synthetic): both modes match the true poses to 1.0-1.6 mm, like the depth boxes.
+- Live, top camera only: **not reliable yet**. Upright cubes came out tilted 15-35 deg. The
+  objects are only 10-60 px wide from ~0.9 m, and boxes measured from depth are often
+  wrong (touching cubes or shadows merged), so the fitted shape doesn't match the object.
+  Results are flagged `check: "unsure: ..."` when the object is under 40 px or the fit moved
+  more than 15 mm from the depth box. Likely fixes: the wrist D405s with depth (objects fill
+  far more of the image), true sizes or meshes per object instead of measured boxes.
+
 ## Live joints: arm naming (resolved 2026-12-13)
 
 The teleop bridge (`/status` `joints_rad`) reports the arms in the **opposite order** to the
