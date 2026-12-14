@@ -120,9 +120,14 @@ def test_switching_models_and_rerun():
     r = client.post("/perceive_views", content=_zip(wire.encode(f), {})).json()  # page's choice
     assert r["model"] == "fake" and r["prompts"] == ["box", "cup"]
     assert [d["label"] for d in r["detections_2d"]["top"]] == ["box", "cup"]
-    client.post("/settings", json={"model": "depth"})
+    client.post("/settings", json={"model": "depth", "pose6d": "refine"})
     again = client.post("/rerun").json()
-    assert again["model"] == "depth" and again["seq"] == r["seq"] + 1
+    assert again["model"] == "depth" and again["pose6d_mode"] == "refine" and again["seq"] == r["seq"] + 1
+    r_off = client.post("/perceive_views", content=_zip(wire.encode(f), {"pose6d": "off"})).json()
+    assert r_off["pose6d_mode"] == "off"
+    again2 = client.post("/rerun").json()  # stored request must not override /settings pose6d
+    assert again2["pose6d_mode"] == "refine"
+    client.post("/settings", json={"pose6d": "off"})
     assert len(again["objects"]) == len(BOXES)
     assert client.post("/settings", json={"model": "nope"}).status_code == 400
 
@@ -222,3 +227,51 @@ def test_canonical_box_rotation_undoes_symmetric_flips():
     assert np.allclose(canonical_box_rotation(ref @ quarter, ref, cube), ref, atol=1e-6)
     tilted = ref @ Rotation.from_euler("y", 20, degrees=True).as_matrix()  # a real tilt stays
     assert np.allclose(canonical_box_rotation(tilted @ flip, ref, box), tilted, atol=1e-6)
+
+
+def test_cosmos_stream_describe_and_side_channel_3d_collector(tmp_path, monkeypatch):
+    from robohack.cloud import collector, server, vlm
+
+    class _FakeCosmos(vlm.StreamReasoner):
+        def __init__(self):
+            self.name = "fake-cosmos3"
+            self.description = "test cosmos3"
+            self.thinking = True
+            self.backend = vlm._HFWeights("fake/cosmos3")
+            self.backend.loaded, self.backend.device = True, "cpu"
+
+        def generate(self, images, prompt):
+            return (
+                "<think>Checking tabletop boxes and depth.</think>\n"
+                '{"phase": "rearranged", "summary": "Boxes standing cleanly on the table.", '
+                '"arms_and_human": "Both arms clear.", "changes": "New capture.", '
+                '"risks_or_limits": "None.", "ready_to_act": true, "collect_worthy": true, '
+                '"data_tags": ["cosmos3", "3d_boxes"], "next_step": "Record 3D sample."}'
+            )
+
+    monkeypatch.setitem(vlm.STREAM_MODELS, "fake-cosmos3", _FakeCosmos())
+    col = collector.DatasetCollector(root=tmp_path)
+    monkeypatch.setattr(server, "COLLECTOR", col)
+
+    f = _render(StationCalib().top["left"])
+    client.post("/settings", json={"model": "fake", "prompts": "box", "vlm_model": "fake-cosmos3",
+                                   "vlm_mode": "on_demand", "collect_mode": "off", "collect_session": "ep_test"})
+    client.post("/perceive_views", content=_zip(wire.encode(f), {"source": "live"}))
+
+    desc = client.post("/describe?source=live", json={"goal": "Check 3D data quality"}).json()
+    assert desc["phase"] == "rearranged" and desc["collect_worthy"] is True
+    assert "Checking tabletop" in desc["reasoning"] and "cosmos3" in desc["data_tags"]
+
+    snap = client.post("/dataset/snap?source=live").json()
+    assert snap["dataset"]["count"] == 1 and snap["sample"]["points_3d"] > 100
+    assert snap["sample"]["phase"] == "rearranged"
+
+    zbytes = client.get("/dataset/export.zip").content
+    with _zipfile.ZipFile(_io.BytesIO(zbytes)) as zf:
+        names = set(zf.namelist())
+        assert "ep_test/manifest.jsonl" in names
+        assert "ep_test/samples/0001_top.depth.png" in names
+        assert "ep_test/samples/0001_cloud.npz" in names
+        rec = _json.loads(zf.read("ep_test/manifest.jsonl").decode().splitlines()[0])
+        assert rec["cosmos_stream"]["phase"] == "rearranged" and len(rec["objects_3d"]) >= 1
+    client.post("/settings", json={"model": "depth", "vlm_mode": "off", "collect_mode": "off"})

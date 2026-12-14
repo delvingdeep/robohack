@@ -231,8 +231,18 @@ def test_hybrid_splits_touching_objects_using_masks():
     def masks_for(frame):  # split the blob where the two boxes meet (y = -0.225)
         return [(blob & (P[..., 1] > -0.225), "left box", 0.9), (blob & (P[..., 1] <= -0.225), "right box", 0.9)]
 
-    out, _, _ = perceive_request(frames, req, calib, masks_for)
+    out, _, split_scene = perceive_request(frames, req, calib, masks_for)
     assert sorted(o["label"] for o in out["objects"]) == ["left box", "right box"]
     for o in out["objects"]:
+        assert (split_scene.labels_px[0] == o["id"]).sum() > 30  # pixel labels preserved for overlay & 6D
         t = next(t for t in truth if t["label"] == o["label"])
         assert np.hypot(o["pos_m"][0] - t["pos_m"][0], o["pos_m"][1] - t["pos_m"][1]) < 0.01
+
+    # Two overlapping masks on the same single object (e.g. "cube" and "block") must NOT split its depth blob.
+    frames1, _, truth1 = replay.frames(("top",), t=0.0, calib=calib)
+    _, _, ds1 = perceive_request(frames1, req, calib)
+    m0 = ds1.labels_px[0] == 1
+    out_dup, _, sc_dup = perceive_request(frames1, req, calib, lambda f: [(m0, "cube", 0.9), (m0, "block", 0.7)])
+    cube_objs = [o for o in out_dup["objects"] if o["label"] in ("cube", "block")]
+    assert len(cube_objs) == 1 and cube_objs[0]["label"] == "cube"
+    assert (sc_dup.labels_px[0] == cube_objs[0]["id"]).sum() == m0.sum()

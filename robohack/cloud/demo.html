@@ -23,6 +23,12 @@
   figure { margin:0; } figure img { width:100%; border-radius:6px; background:#000; display:block; }
   figcaption { color:var(--dim); font-size:12px; margin-top:4px; }
   .bottom { display:grid; grid-template-columns: 2fr 1fr; gap:16px; }
+  .split2 { display:grid; grid-template-columns: 1.25fr 1fr; gap:16px; }
+  .kv { display:grid; grid-template-columns: 130px 1fr; gap:4px 10px; font-size:13px; margin:8px 0; }
+  .kv dt { color:var(--dim); } .kv dd { margin:0; }
+  .toolbar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px; }
+  a.btn { display:inline-block; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:6px 10px; text-decoration:none; font-size:13px; }
+  @media (max-width: 900px) { .row, .bottom, .split2 { grid-template-columns: 1fr; } input#prompts { width:100%; } }
   table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
   th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); font-size:13px; }
   th { color:var(--dim); font-weight:500; }
@@ -30,7 +36,6 @@
   .muted { color:var(--dim); } .err { color:var(--bad); }
   .pill { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; border:1px solid var(--line); }
   .pill.ok { color:var(--ok); border-color:var(--ok); } .pill.bad { color:var(--bad); border-color:var(--bad); }
-  @media (max-width: 900px) { .row, .bottom { grid-template-columns: 1fr; } input#prompts { width:100%; } }
 </style>
 </head>
 <body>
@@ -38,12 +43,35 @@
   <h1>robohack perception</h1>
   <div><label for="source">Frames</label><br><select id="source"><option value="live">Live cameras</option><option value="replay">Replay (synthetic test scene)</option></select></div>
   <div><label for="model">Model</label><br><select id="model"></select></div>
-  <div><label for="pose6d">6D model: FoundationPose</label><br><select id="pose6d"><option value="off">off</option><option value="refine">refine depth boxes (fast)</option><option value="register">full search (slow)</option></select></div>
-  <div><label for="prompts">Objects to find (comma separated)</label><br><input id="prompts"></div>
+  <div><label for="pose6d">6D: FoundationPose</label><br><select id="pose6d"><option value="off">off</option><option value="refine">refine depth boxes (fast)</option><option value="register">full search (slow)</option></select></div>
+  <div><label for="vlm-mode">Stream AI (Cosmos 3)</label><br><select id="vlm-mode"><option value="off">off</option><option value="auto">auto watch stream</option><option value="on_demand">on demand</option></select> <select id="vlm-model"></select></div>
+  <div><label for="collect-mode">3D Data Collector</label><br><select id="collect-mode"><option value="off">off</option><option value="smart">smart auto (3D + Cosmos)</option><option value="continuous">continuous</option></select></div>
+  <div><label for="prompts">Objects to find (comma separated)</label><br><input id="prompts" style="width:270px"></div>
   <div><br><button class="primary" id="apply">Apply</button> <button id="rerun" title="Run the last frames again with the current model">Re-run last frames</button></div>
   <div id="status">connecting…</div>
 </header>
 <main>
+  <div class="split2">
+    <section class="cam" id="stream-box">
+      <h2>Cosmos 3 stream monitor <small id="stream-meta">self-aware loop &amp; 3D curation</small>
+        <button id="describe-btn" style="margin-left:auto;padding:4px 10px">Check stream now</button></h2>
+      <div class="toolbar">
+        <input id="vlm-goal" style="flex:1;min-width:220px" placeholder="Optional loop goal / question for Cosmos 3 (leave blank for default tabletop stream check)">
+      </div>
+      <div id="stream-body" class="muted">Stream AI is ready. Choose <b>auto watch stream</b> (or click <b>Check stream now</b>) to run NVIDIA Cosmos 3 on the camera stream + 3D state.</div>
+    </section>
+    <section class="cam" id="collect-box">
+      <h2>Side-channel 3D dataset <small id="collect-meta">RGB + 16-bit depth + 3D cloud + poses + Cosmos tags</small></h2>
+      <div class="toolbar">
+        <input id="collect-session" style="width:165px" placeholder="session name" title="Dataset session folder">
+        <button id="snap-btn" class="primary" style="padding:5px 10px" title="Save current 3D frame set + RGB-D + cloud + Cosmos tags">Snap 3D frame</button>
+        <button id="new-session-btn" style="padding:5px 10px" title="Start a fresh 3D dataset session">New session</button>
+        <a class="btn" id="export-btn" href="/dataset/export.zip" download>Download .zip</a>
+      </div>
+      <table><thead><tr><th>#</th><th>trigger</th><th>3D cloud / objs</th><th>Cosmos phase &amp; tags</th></tr></thead>
+        <tbody id="collect-rows"><tr><td colspan="4" class="muted">No 3D samples captured in this session yet.</td></tr></tbody></table>
+    </section>
+  </div>
   <section class="cam" id="view3d-box">
     <h2>3D view <small id="v3info">fused cameras in the arm's base frame · drag to rotate, scroll to zoom, right-drag to pan</small>
       <label style="margin-left:auto"><input type="checkbox" id="v3truth" checked> true poses (replay)</label>
@@ -182,6 +210,7 @@ async function update3d(force) {
 }
 document.getElementById('v3truth').onchange = () => update3d(true);
 document.getElementById('source').addEventListener('change', () => update3d(true));
+window.addEventListener('pose-rerun', () => update3d(true));
 setInterval(update3d, 700); update3d(true);
 </script>
 <script>
@@ -201,7 +230,20 @@ async function loadModels() {
     sel.innerHTML = models.map(x => `<option value="${x.name}">${x.name}</option>`).join('');
     sel.dataset.names = names; sel.value = cur;
   }
-  if (!editing) { sel.value = cur; $('#prompts').value = m.current.prompts.join(', '); $('#pose6d').value = m.current.pose6d || 'off'; }
+  const smList = m.stream_models || [];
+  const vsel = $('#vlm-model'), vcur = m.current.vlm_model || 'cosmos3-edge';
+  const vnames = smList.map(x => x.name).join();
+  if (vsel.dataset.names !== vnames && smList.length) {
+    vsel.innerHTML = smList.map(x => `<option value="${x.name}">${x.name}</option>`).join('');
+    vsel.dataset.names = vnames; vsel.value = vcur;
+  }
+  if (!editing) {
+    sel.value = cur; $('#prompts').value = m.current.prompts.join(', '); $('#pose6d').value = m.current.pose6d || 'off';
+    $('#vlm-mode').value = m.current.vlm_mode || 'off'; if (smList.length) vsel.value = vcur;
+    $('#vlm-goal').value = m.current.vlm_goal || '';
+    $('#collect-mode').value = m.current.collect_mode || 'off';
+    $('#collect-session').value = m.current.collect_session || '';
+  }
   const me = models.find(x => x.name === cur) || {};
   const state = me.error ? `<span class="pill bad">error</span> ${me.error.slice(0, 120)}`
               : me.loaded ? `<span class="pill ok">loaded</span> on ${me.device}${me.load_s != null ? `, ${me.load_s}s to load` : ''}`
@@ -212,20 +254,97 @@ async function loadModels() {
   const fpState = !fp.running ? `<span class="pill bad">not running</span>`
                 : fp.loaded ? `<span class="pill ok">loaded</span> weights ${(fp.weights || []).length}/2`
                 : `<span class="pill">ready, loads on first use</span>`;
-  $('#status').innerHTML = `${me.description || ''}<br>${state} · ${gpu}<br>FoundationPose (6D): ${fpState} · ${$('#pose6d').value === 'off' ? 'off' : 'on: cyan boxes in the top camera output and the 3D view'}`;
+  const active6d = m.current.pose6d || 'off';
+  const sme = (h.stream_models || smList).find(x => x.name === vcur) || {};
+  const vmode = m.current.vlm_mode || 'off';
+  const vState = sme.error ? `<span class="pill bad">error</span> ${sme.error.slice(0, 80)}`
+               : sme.loading ? `<span class="pill">loading…</span>`
+               : sme.loaded ? `<span class="pill ok">loaded</span>` : `<span class="pill">loads on use</span>`;
+  const ds = h.dataset || {};
+  $('#status').innerHTML = `${me.description || ''}<br>${state} · ${gpu}<br>FoundationPose (6D): ${fpState} · ${active6d === 'off' ? 'off' : active6d} · Stream AI (${vcur}): ${vState} (${vmode}) · 3D data: ${ds.count || 0} samples${editing ? ' · <span class="pill">unapplied edits</span>' : ''}`;
 }
 
-$('#model').onchange = $('#pose6d').onchange = $('#prompts').oninput = () => { editing = true; };
-$('#apply').onclick = async () => {
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+$('#model').onchange = $('#pose6d').onchange = $('#vlm-mode').onchange = $('#vlm-model').onchange =
+  $('#collect-mode').onchange = $('#prompts').oninput = $('#vlm-goal').oninput = $('#collect-session').oninput = () => { editing = true; };
+
+async function applySettings() {
   editing = false;
   await j('/settings', {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({model: $('#model').value, prompts: $('#prompts').value, pose6d: $('#pose6d').value})});
-  loadModels();
+    body: JSON.stringify({
+      model: $('#model').value, prompts: $('#prompts').value, pose6d: $('#pose6d').value,
+      vlm_mode: $('#vlm-mode').value, vlm_model: $('#vlm-model').value, vlm_goal: $('#vlm-goal').value,
+      collect_mode: $('#collect-mode').value, collect_session: $('#collect-session').value,
+      collect_source: source(),
+    })});
+  await loadModels();
+}
+$('#apply').onclick = () => applySettings();
+$('#describe-btn').onclick = async () => {
+  $('#describe-btn').disabled = true; $('#describe-btn').textContent = 'Checking…';
+  try {
+    if (editing) await applySettings();
+    const s = await j('/describe?source=' + source(), {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({goal: $('#vlm-goal').value, vlm_model: $('#vlm-model').value})});
+    renderStream(s, null);
+  } catch (e) { renderStream(null, e.message); }
+  $('#describe-btn').disabled = false; $('#describe-btn').textContent = 'Check stream now';
 };
+$('#snap-btn').onclick = async () => {
+  $('#snap-btn').disabled = true;
+  try {
+    if (editing) await applySettings();
+    const r = await j('/dataset/snap?source=' + source(), {method: 'POST'});
+    renderDataset(r.dataset);
+  } catch (e) { $('#collect-meta').innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+  $('#snap-btn').disabled = false;
+};
+$('#new-session-btn').onclick = async () => {
+  const r = await j('/dataset/reset', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+  editing = false; $('#collect-session').value = r.session; renderDataset(r); loadModels();
+};
+
+function renderStream(s, err) {
+  if (err && !s) {
+    $('#stream-body').innerHTML = `<span class="err">${esc(err)}</span>`;
+    return;
+  }
+  if (!s) return;
+  const worthy = s.collect_worthy ? `<span class="pill ok">collect-worthy</span>` : `<span class="pill">skip / static</span>`;
+  const ready = s.ready_to_act ? `<span class="pill ok">loop ready</span>` : `<span class="pill bad">hold / check</span>`;
+  $('#stream-meta').innerHTML = `<span class="pill ok">${esc(s.phase || 'active')}</span> ${worthy} ${ready} · ${esc(s.model)} · ${s.ms} ms${s.window_s ? ` · Δt ${s.window_s}s` : ''}${s.seq ? ` · set #${s.seq}` : ''}`;
+  const tags = (s.data_tags || []).map(t => `<span class="pill">${esc(t)}</span>`).join(' ');
+  const cot = s.reasoning ? `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer">Cosmos 3 chain-of-thought (&lt;think&gt;)</summary><pre style="white-space:pre-wrap;font-size:12px;color:var(--dim);margin:6px 0 0">${esc(s.reasoning)}</pre></details>` : '';
+  $('#stream-body').innerHTML = `${err ? `<div class="err">${esc(err)}</div>` : ''}
+    <dl class="kv">
+      <dt>What's happening</dt><dd>${esc(s.summary)}</dd>
+      ${s.arms_and_human ? `<dt>Arms &amp; human</dt><dd>${esc(s.arms_and_human)}</dd>` : ''}
+      <dt>Stream changes</dt><dd>${esc(s.changes || s.delta_3d)}</dd>
+      ${s.risks_or_limits ? `<dt>Limits / alerts</dt><dd>${esc(s.risks_or_limits)}</dd>` : ''}
+      ${s.next_step ? `<dt>Next loop step</dt><dd>${esc(s.next_step)}</dd>` : ''}
+      ${tags ? `<dt>3D dataset tags</dt><dd>${tags}</dd>` : ''}
+    </dl>${cot}`;
+}
+
+function renderDataset(ds) {
+  if (!ds) return;
+  $('#collect-meta').innerHTML = `<span class="pill ${ds.mode !== 'off' ? 'ok' : ''}">${esc(ds.mode)}</span> · <b>${ds.count}</b> samples (${ds.size_mb} MB) in <code>${esc(ds.session)}</code>`;
+  const rows = ds.recent || [];
+  $('#collect-rows').innerHTML = rows.length ? rows.slice(0, 6).map(r => `<tr>
+    <td>#${esc(r.sample_id)}</td>
+    <td>${esc(r.trigger)}</td>
+    <td>${(r.points_3d || 0).toLocaleString()} pts · ${r.n_objects} objs${r.named && r.named.length ? ` (${esc(r.named.join(', '))})` : ''}</td>
+    <td>${r.phase ? `<span class="pill">${esc(r.phase)}</span> ` : ''}${(r.tags || []).slice(0, 3).map(t => `<span class="pill">${esc(t)}</span>`).join(' ')}</td>
+  </tr>`).join('') : `<tr><td colspan="4" class="muted">No 3D samples captured in this session yet. Click <b>Snap 3D frame</b> or switch 3D Data Collector to <b>smart auto</b>.</td></tr>`;
+}
 $('#rerun').onclick = async () => {
   $('#rerun').disabled = true;
-  try { await j('/rerun?source=' + source(), {method: 'POST'}); } catch (e) { $('#notes').innerHTML = `<span class="err">${e.message}</span>`; }
-  $('#rerun').disabled = false; poll();
+  try {
+    if (editing) await applySettings();
+    await j('/rerun?source=' + source(), {method: 'POST'});
+  } catch (e) { $('#notes').innerHTML = `<span class="err">${e.message}</span>`; }
+  $('#rerun').disabled = false; poll(); window.dispatchEvent(new Event('pose-rerun'));
 };
 
 function camBlock(cam) {
@@ -280,7 +399,11 @@ function render(r) {
   const notes = [];
   if (r.model_error) notes.push(`<span class="err">${r.model_error}</span>`);
   if (r.pose6d_error) notes.push(`<span class="err">6D: ${r.pose6d_error}</span>`);
-  if (r.pose6d_mode && r.pose6d_mode !== 'off') notes.push(`6D by FoundationPose (${r.pose6d_mode}) for box-shaped objects and ones with a mesh: cyan boxes in 3D, grey dashed when unsure`);
+  if (r.pose6d_mode && r.pose6d_mode !== 'off') {
+    notes.push(r.model === 'depth'
+      ? `6D (${r.pose6d_mode}): skipped in depth-only mode because objects have no class names (use gdino-sam2 to name box/mesh objects)`
+      : `6D by FoundationPose (${r.pose6d_mode}) for box-shaped objects and ones with a mesh: cyan boxes in outputs & 3D, grey dashed when unsure`);
+  }
   if (r.error_3d) notes.push(`<span class="err">3D: ${r.error_3d}</span>`);
   if (r.free_spot) notes.push(`Free spot: (${r.free_spot.pos_m.map(v => v.toFixed(2)).join(', ')}) m, ${(r.free_spot.free_radius_m * 100).toFixed(0)} cm clear`);
   if (r.table) notes.push(`Table at ${r.table.height_m} m, fit ${(r.table.fit_rms_m * 1000).toFixed(1)} mm RMS`);
@@ -290,13 +413,18 @@ function render(r) {
       <td style="width:50%"><div class="bar" style="width:${100 * v / max}%"></div></td><td>${v} ms</td></tr>`).join('');
 }
 
+let pollFails = 0;
 async function poll() {
   try {
     const l = await j('/latest?source=' + source());
+    if (pollFails >= 3) loadModels();
+    pollFails = 0;
     for (const o of $('#source').options) o.textContent = o.textContent.replace(/ [·] .*$/, '') + (l.sources[o.value] ? ' · receiving' : ' · idle');
+    if (l.stream || l.stream_error) renderStream(l.stream, l.stream_error);
+    if (l.dataset) renderDataset(l.dataset);
     if (l.result && l.seq !== seq) { seq = l.seq; render(l.result); }
     else if (!l.result && !$('#cams').dataset.views) $('#cams').innerHTML = '<section class="cam muted">Nothing on this channel yet. Live: python -m robohack.pose.live --cameras top,left,right --cloud http://127.0.0.1:8700 · Replay: add --replay</section>';
-  } catch (e) { $('#status').textContent = 'server unreachable'; }
+  } catch (e) { if (++pollFails >= 3) $('#status').textContent = 'server unreachable'; }
 }
 loadModels(); poll();
 setInterval(poll, 400); setInterval(loadModels, 3000);

@@ -30,6 +30,7 @@ import os
 import threading
 import time
 import zipfile
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -38,7 +39,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response
 from PIL import Image, ImageDraw
 
-from robohack.cloud import models, pose6d
+from robohack.cloud import collector, models, pose6d, vlm
 from robohack.pose.calib import StationCalib
 from robohack.pose.camera import RGBD
 from robohack.pose.fuse import perceive_request
@@ -46,26 +47,46 @@ from robohack.pose.wire import decode
 
 app = FastAPI(title="robohack perception")
 CALIB = StationCalib()
+COLLECTOR = collector.DatasetCollector()
 MAX_BODY = 64 * 1024 * 1024
 PAGE = Path(__file__).with_name("demo.html")
 
-_settings = {"model": models.DEFAULT_MODEL, "prompts": ["cube", "apple", "screwdriver", "hex key", "button"],
-             "pose6d": os.environ.get("ROBOHACK_POSE6D", "off")}
+_settings = {
+    "model": models.DEFAULT_MODEL,
+    "prompts": ["cube", "block", "box", "apple", "screwdriver", "hex key", "button"],
+    "pose6d": os.environ.get("ROBOHACK_POSE6D", "off"),
+    "vlm_mode": os.environ.get("ROBOHACK_VLM_MODE", "off"),
+    "vlm_model": vlm.DEFAULT_VLM,
+    "vlm_goal": "",
+    "collect_mode": COLLECTOR.mode,
+    "collect_session": COLLECTOR.session,
+    "collect_source": "live",
+}
+_active_source = "live"
 _SOURCES: dict[str, dict] = {}  # "live", "replay", ...: each keeps its own latest result
 _seq = 0
 
 
 def _slot(source: str) -> dict:
-    return _SOURCES.setdefault(source, {"seq": 0, "result": None, "images": {}, "frames": None,
-                                         "request": None, "cloud": None, "scene3d": None})
+    return _SOURCES.setdefault(source, {
+        "seq": 0, "result": None, "images": {}, "frames": None, "request": None,
+        "cloud": None, "scene3d": None, "history": deque(maxlen=4), "last_hist_t": 0.0,
+        "stream": None, "stream_error": None, "last_stream_t": 0.0,
+    })
 _last_lock = threading.Lock()
 _COLORS = [(230, 25, 75), (60, 180, 75), (255, 225, 25), (0, 130, 200), (245, 130, 48), (145, 30, 180),
            (70, 240, 240), (240, 50, 230), (210, 245, 60), (250, 190, 212)]
 
 
+def _preload_all():
+    models.preload()
+    if _settings["vlm_mode"] != "off":
+        vlm.request_load(_settings["vlm_model"])
+
+
 @app.on_event("startup")
 def _preload():
-    threading.Thread(target=models.preload, daemon=True).start()
+    threading.Thread(target=_preload_all, daemon=True).start()
 
 
 def _jpeg(img: Image.Image | np.ndarray, quality: int = 85) -> bytes:
@@ -254,12 +275,79 @@ def _run(files: dict[str, bytes | RGBD], request: dict) -> dict:
     global _seq
     source = str(request.get("source") or "live")
     out["source"] = source
+    now_t = time.time()
     with _last_lock:
         _seq += 1
-        _slot(source).update(seq=_seq, result=out, images=images, frames=frames, cloud=cloud, scene3d=scene3d,
-                             request={k: v for k, v in request.items() if k not in ("model", "prompts")})
+        slot = _slot(source)
+        if slot["result"] is not None and now_t - slot["last_hist_t"] >= 1.2:
+            prev_frames = slot["frames"] or {}
+            thumb = vlm.resize_rgb(prev_frames["top"].rgb, 336) if "top" in prev_frames else None
+            slot["history"].append({
+                "ts": slot["last_hist_t"] or now_t,
+                "result": slot["result"],
+                "joints": (slot["request"] or {}).get("joints"),
+                "top_thumb": thumb,
+            })
+            slot["last_hist_t"] = now_t
+        elif slot["last_hist_t"] == 0.0:
+            slot["last_hist_t"] = now_t
+        stored_req = {k: v for k, v in request.items() if k not in ("model", "prompts", "pose6d")}
+        slot.update(seq=_seq, result=out, images=images, frames=frames, cloud=cloud, scene3d=scene3d,
+                    request=stored_req)
         out["seq"] = _seq
+        stream_info = slot["stream"]
+        should_stream = (
+            _settings["vlm_mode"] == "auto"
+            and source == _active_source
+            and time.monotonic() - slot["last_stream_t"] >= 3.5
+            and not vlm.is_busy(_settings["vlm_model"])
+        )
+        if should_stream:
+            slot["last_stream_t"] = time.monotonic()
+    if should_stream:
+        threading.Thread(target=_bg_describe_and_collect, args=(source,), daemon=True).start()
+    elif COLLECTOR.mode != "off" and source == _settings["collect_source"]:
+        threading.Thread(
+            target=COLLECTOR.maybe_collect,
+            args=(frames, out, stored_req, cloud, scene3d, stream_info),
+            daemon=True,
+        ).start()
     return out
+
+
+def _describe_slot(source: str, goal: str | None = None, model_name: str | None = None) -> dict:
+    with _last_lock:
+        slot = _slot(source)
+        frames, res, req = slot["frames"], slot["result"], slot["request"] or {}
+        hist = list(slot["history"])
+    if not frames:
+        raise LookupError(f"no frames received yet on channel {source!r}")
+    sm = vlm.get(model_name or _settings["vlm_model"])
+    info = sm.check_stream(
+        frames, res, history=hist, curr_joints=req.get("joints"),
+        goal=_settings["vlm_goal"] if goal is None else goal,
+    )
+    with _last_lock:
+        slot = _slot(source)
+        slot["stream"] = info
+        slot["stream_error"] = None
+        slot["last_stream_t"] = time.monotonic()
+    return info
+
+
+def _bg_describe_and_collect(source: str) -> None:
+    stream_info = None
+    try:
+        stream_info = _describe_slot(source)
+    except Exception as e:  # noqa: BLE001
+        with _last_lock:
+            _slot(source)["stream_error"] = f"{type(e).__name__}: {e}"
+    if COLLECTOR.mode != "off" and source == _settings["collect_source"]:
+        with _last_lock:
+            slot = _slot(source)
+            frames, res, req, cloud, s3d = slot["frames"], slot["result"], slot["request"] or {}, slot["cloud"], slot["scene3d"]
+        if frames and res:
+            COLLECTOR.maybe_collect(frames, res, req, cloud, s3d, stream_info)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -272,12 +360,15 @@ def health():
     m = models.get(None)
     return {"ok": True, "default_model": m.name, "image_models": m.loaded and m.name != "depth",
             "gpus": models.gpu_info(), "models": [x.status() for x in models.MODELS.values()],
-            "foundationpose": pose6d.service_status()}
+            "foundationpose": pose6d.service_status(),
+            "stream_models": vlm.all_statuses(),
+            "dataset": COLLECTOR.status()}
 
 
 @app.get("/models")
 def list_models():
-    return {"current": _settings, "models": [x.status() for x in models.MODELS.values()]}
+    return {"current": _settings, "models": [x.status() for x in models.MODELS.values()],
+            "stream_models": vlm.all_statuses()}
 
 
 @app.post("/settings")
@@ -299,6 +390,28 @@ async def set_settings(request: Request):
         if body["pose6d"] not in pose6d.MODES:
             raise HTTPException(400, f"pose6d must be one of {pose6d.MODES}")
         _settings["pose6d"] = body["pose6d"]
+    if "vlm_model" in body:
+        try:
+            sm = vlm.get(body["vlm_model"])
+        except KeyError as e:
+            raise HTTPException(400, str(e))
+        _settings["vlm_model"] = sm.name
+    if "vlm_mode" in body:
+        if body["vlm_mode"] not in vlm.MODES:
+            raise HTTPException(400, f"vlm_mode must be one of {vlm.MODES}")
+        _settings["vlm_mode"] = body["vlm_mode"]
+    if ("vlm_model" in body or "vlm_mode" in body) and _settings["vlm_mode"] != "off":
+        vlm.request_load(_settings["vlm_model"])
+    if "vlm_goal" in body:
+        _settings["vlm_goal"] = str(body["vlm_goal"] or "").strip()
+    if "collect_mode" in body or "collect_session" in body:
+        try:
+            st = COLLECTOR.configure(mode=body.get("collect_mode"), session=body.get("collect_session"))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        _settings["collect_mode"], _settings["collect_session"] = st["mode"], st["session"]
+    if "collect_source" in body:
+        _settings["collect_source"] = str(body["collect_source"] or "live")
     return _settings
 
 
@@ -318,8 +431,8 @@ async def perceive_views_route(request: Request):
 
 @app.post("/perceive")
 async def perceive_route(request: Request, camera: str = "top", arm: str = "left", prompts: str | None = None,
-                         model: str | None = None, joints: str | None = None, footprint_m: float = 0.06,
-                         mask_arms: bool = True):
+                         model: str | None = None, pose6d: str | None = None, joints: str | None = None,
+                         footprint_m: float = 0.06, mask_arms: bool = True):
     body = await request.body()
     try:
         j = [float(x) for x in joints.split(",")] if joints else None
@@ -328,7 +441,7 @@ async def perceive_route(request: Request, camera: str = "top", arm: str = "left
     if j is not None and len(j) != 12:
         raise HTTPException(400, f"joints needs 12 values, got {len(j)}")
     req = {"arm": arm, "joints": j, "mask_arms": mask_arms, "footprint_m": footprint_m, "model": model,
-           "prompts": None if prompts is None else [p for p in prompts.split(",") if p.strip()]}
+           "pose6d": pose6d, "prompts": None if prompts is None else [p for p in prompts.split(",") if p.strip()]}
     return await run_in_threadpool(_run, {f"{camera}.npz": body}, req)
 
 
@@ -343,10 +456,74 @@ async def rerun(source: str = "live"):
 
 @app.get("/latest")
 def latest(source: str = "live"):
+    global _active_source
+    _active_source = source
     with _last_lock:
         slot = _slot(source)
         return {"seq": slot["seq"], "result": slot["result"], "settings": _settings, "source": source,
+                "stream": slot["stream"], "stream_error": slot["stream_error"],
+                "dataset": COLLECTOR.status(),
                 "sources": {k: v["seq"] for k, v in _SOURCES.items() if v["result"] is not None}}
+
+
+@app.post("/describe")
+async def describe_route(request: Request, source: str = "live"):
+    raw = await request.body()
+    body = json.loads(raw) if raw.strip() else {}
+    if "vlm_goal" in body:
+        _settings["vlm_goal"] = str(body["vlm_goal"] or "").strip()
+    try:
+        return await run_in_threadpool(
+            _describe_slot, source, body.get("goal", body.get("vlm_goal")), body.get("vlm_model")
+        )
+    except KeyError as e:
+        raise HTTPException(400, str(e))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except RuntimeError as e:
+        raise HTTPException(503, str(e))
+
+
+@app.get("/dataset")
+def dataset_status():
+    return COLLECTOR.status()
+
+
+@app.post("/dataset/snap")
+async def dataset_snap(source: str = "live", describe_first: bool = False):
+    if describe_first:
+        try:
+            await run_in_threadpool(_describe_slot, source)
+        except (LookupError, RuntimeError):
+            pass
+    with _last_lock:
+        slot = _slot(source)
+        frames, res, req, cloud, s3d, sinfo = (
+            slot["frames"], slot["result"], slot["request"] or {}, slot["cloud"], slot["scene3d"], slot["stream"]
+        )
+    if not frames or not res:
+        raise HTTPException(404, f"nothing received yet on channel {source!r}")
+    sample = await run_in_threadpool(COLLECTOR.save_sample, frames, res, req, cloud, s3d, sinfo, "manual")
+    return {"sample": sample, "dataset": COLLECTOR.status()}
+
+
+@app.post("/dataset/reset")
+async def dataset_reset(request: Request):
+    raw = await request.body()
+    body = json.loads(raw) if raw.strip() else {}
+    st = await run_in_threadpool(COLLECTOR.reset_session, body.get("session"), bool(body.get("wipe", False)))
+    _settings["collect_session"] = st["session"]
+    return st
+
+
+@app.get("/dataset/export.zip")
+async def dataset_export():
+    data = await run_in_threadpool(COLLECTOR.export_zip)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{COLLECTOR.session}.zip"',
+        "Cache-Control": "no-store",
+    }
+    return Response(data, media_type="application/zip", headers=headers)
 
 
 @app.get("/latest/scene3d")

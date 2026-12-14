@@ -37,11 +37,24 @@ def _hybrid(views: list[View], exclude) -> Scene:
             px = scene.labels_px[vi] == o.id
             if not px.any():
                 continue
-            inside = [mi for mi, (m, _, _) in enumerate(v.masks or [])
-                      if m.shape == px.shape and m.sum() and (px & m).sum() >= 0.6 * m.sum()]
-            if len(inside) >= 2 and sum(int((px & v.masks[mi][0]).sum()) for mi in inside) >= 0.5 * px.sum():
-                split.add(o.id)
-                break
+            inside = sorted(
+                [mi for mi, (m, _, _) in enumerate(v.masks or [])
+                 if m.shape == px.shape and m.sum() and (px & m).sum() >= 0.6 * m.sum()],
+                key=lambda mi: v.masks[mi][2], reverse=True,
+            )
+            distinct: list[int] = []
+            for mi in inside:
+                mi_m = v.masks[mi][0]
+                if all(int((mi_m & v.masks[mj][0]).sum()) < 0.5 * min(int(mi_m.sum()), int(v.masks[mj][0].sum()))
+                       for mj in distinct):
+                    distinct.append(mi)
+            if len(distinct) >= 2:
+                covered = np.zeros_like(px)
+                for mi in distinct:
+                    covered |= px & v.masks[mi][0]
+                if int(covered.sum()) >= 0.5 * px.sum():
+                    split.add(o.id)
+                    break
     scene.objects = [o for o in scene.objects if o.id not in split]
     for o in scene.objects:
         votes: dict[str, float] = {}
@@ -73,7 +86,10 @@ def _hybrid(views: list[View], exclude) -> Scene:
                 continue
             if any(np.linalg.norm(e.T_base_obj[:2, 3] - o.T_base_obj[:2, 3]) < 0.5 * max(o.size_m[:2]) for o in scene.objects):
                 continue
+            old_id = e.id
             e.id, next_id = next_id, next_id + 1
+            for vi in range(len(views)):
+                scene.labels_px[vi][extra.labels_px[vi] == old_id] = e.id
             scene.objects.append(e)
     return scene
 
