@@ -6,13 +6,17 @@
 #   - cameras: camera_logger.py, which never calls the bridge (no lock contention with control);
 #     arm state comes from control/control.jsonl at ~30 Hz
 #   - saves to episodes_smooth/ so smooth data stays separate from the earlier episodes
-# Ctrl-C ends the episode; the arms hold position.
+#   - after the episode, returns both arms to zero (power stays on) with the bridge's guarded
+#     reference_pose move: 3 s countdown first (Ctrl-C skips it); skipped if an arm hit a workspace limit
+# Ctrl-C ends the episode; the arms hold position until the return-to-zero move.
 #
-# Usage: ./collect_episode_smooth.sh "task description" [seconds=20] [camera_hz=10]
+# Usage: ./collect_episode_smooth.sh "task description" [seconds=20] [camera_hz=10] [home|nohome]
 set -u
-TASK=${1:?usage: collect_episode_smooth.sh "task" [seconds] [camera_hz]}
+TASK=${1:?usage: collect_episode_smooth.sh "task" [seconds] [camera_hz] [home|nohome]}
 SECS=${2:-20}
 HZ=${3:-10}
+HOME_AFTER=${4:-home}
+case "$HOME_AFTER" in home|nohome) ;; *) echo "4th argument must be home or nohome" >&2; exit 2 ;; esac
 [[ "$SECS" =~ ^[0-9]+$ ]] || { echo "seconds must be a whole number, got '$SECS'" >&2; exit 2; }
 [[ "$HZ" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "camera_hz must be a number (1-15), got '$HZ'" >&2; exit 2; }
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -60,3 +64,34 @@ echo "--- control exit code $RC"
 python3 -c "import json,sys;r=json.load(open(sys.argv[1]));print('control:',{k:r.get(k) for k in ('outcome','control_steps','control_fps','max_control_interval_s','gaps_over_100ms')})" "$EP/control/teleop_session.json" 2>/dev/null
 echo "cameras: $(tail -1 "$EP.logger.txt")"
 echo "Saved: $EP"
+
+[ "$HOME_AFTER" = home ] || exit 0
+OUTCOME=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1])).get('outcome',''))" "$EP/control/teleop_session.json" 2>/dev/null)
+if [[ "$OUTCOME" == *outside_workspace* ]]; then
+  echo ">>> Not returning to zero: an arm is outside its workspace. Use 'Park at zero + power off' on the control panel (port 8130)."
+  exit 0
+fi
+trap 'echo; echo ">>> Return to zero skipped."; exit 0' INT
+for i in 3 2 1; do echo -ne "\r>>> Returning both arms to zero in ${i}s (Ctrl-C to skip)... "; sleep 1; done
+trap - INT
+echo; echo ">>> Moving to zero (slow, power stays on). Emergency stop is the only way to halt this move."
+python3 - <<'PY2'
+import json, math, socket
+def call(method, timeout=10):
+    s = socket.create_connection(('127.0.0.1', 8114), timeout=timeout)
+    try:
+        f = s.makefile('rw'); f.write(json.dumps({'method': method}) + '\n'); f.flush()
+        return json.loads(f.readline())
+    finally:
+        s.close()
+fault = call('status').get('result', {}).get('bridge_error')
+if fault:
+    if 'outside_workspace' in str(fault):
+        print('>>> Not moving: ' + str(fault)[:120] + ' -> use Park at zero on the control panel.'); raise SystemExit
+    call('clear_fault'); print('>>> Cleared fault from the episode: ' + str(fault)[:100])
+r = call('reference_pose', timeout=300)
+if 'error' in r:
+    print('>>> Return to zero FAILED: ' + r['error'][:200]); print('>>> Use Park at zero on the control panel (port 8130).')
+else:
+    print('>>> At zero, holding with power on (max error %.1f deg). Pose the leaders to match before the next episode.' % math.degrees(r['result'].get('max_error_rad', 0)))
+PY2

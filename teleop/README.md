@@ -112,7 +112,10 @@ separate:
 ./collect_episode_smooth.sh "press the red button" 20 10
 ```
 
-It refuses to run unless the bridge is the smooth one. `./start_bridge.sh normal` goes back to
+After each episode it **returns both arms to zero** (power stays on) with the guarded `reference_pose`
+move: a 3 s countdown first (Ctrl-C skips it), it clears a timing fault from the episode, and it
+doesn't move if an arm hit a workspace limit (Park instead). Add `nohome` as a 4th argument to skip
+it. Pose the leaders to the zero pose before the next episode. It refuses to run unless the bridge is the smooth one. `./start_bridge.sh normal` goes back to
 stock behavior (use `collect_episode.sh` then). Episodes recorded in different modes move
 differently; keep one mode per dataset if you can.
 
