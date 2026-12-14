@@ -1,0 +1,164 @@
+"""The perception API on a rendered top-camera frame (depth mode; no GPU models needed)."""
+
+import numpy as np
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from robohack.cloud.server import app  # noqa: E402
+from robohack.pose.calib import StationCalib  # noqa: E402
+from test_pose_synthetic import BOXES, _render  # noqa: E402
+
+client = TestClient(app)
+
+
+def test_health_reports_model_state():
+    j = client.get("/health").json()
+    assert j["ok"] and "image_models" in j
+
+
+def test_perceive_top_frame():
+    T = StationCalib().base_T_camera("top", "left")
+    r = client.post("/perceive?camera=top&arm=left", content=_render(T).to_npz())
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert j["frame_id"] == "left_base"
+    assert abs(j["table"]["height_m"] + 0.16) < 0.003
+    assert len(j["objects"]) == len(BOXES)
+    for o in j["objects"]:
+        assert len(o["quat_wxyz"]) == 4 and "workspace_margin_m" in o
+    assert j["free_spot"] is None or len(j["free_spot"]["pos_m"]) == 3
+
+
+def test_bad_requests():
+    assert client.post("/perceive", content=b"junk").status_code == 400
+    T = StationCalib().base_T_camera("top", "left")
+    body = _render(T).to_npz()
+    assert client.post("/perceive?camera=left", content=body).status_code == 400  # wrist needs joints
+    wall = _render(T)
+    wall.depth_m[:] = 0.0  # no depth anywhere: nothing to find a table in
+    assert client.post("/perceive?camera=top", content=wall.to_npz()).status_code in (400, 422)
+
+
+def test_perceive_views_zip():
+    import io, json, zipfile
+    T = StationCalib().base_T_camera("top", "left")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("top.npz", _render(T).to_npz())
+        z.writestr("left.npz", _render(T).to_npz())  # wrist without joints: skipped, not fatal
+        z.writestr("request.json", json.dumps({"arm": "left"}))
+    r = client.post("/perceive_views", content=buf.getvalue())
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert "left" in j["skipped"] and len(j["objects"]) == len(BOXES)
+    assert all(o["seen_by"] == ["top"] for o in j["objects"])
+
+
+# --- model switching, compact frames, colour-only frames, demo page ----------------------
+
+import io as _io  # noqa: E402
+import json as _json  # noqa: E402
+import zipfile as _zipfile  # noqa: E402
+
+from PIL import Image as _Image  # noqa: E402
+
+from robohack.cloud import models as _models  # noqa: E402
+from robohack.pose import wire  # noqa: E402
+
+
+class _FakeBoxes(_models.ImageModel):
+    """Stand-in for a GPU model: one mask per prompt over the centre of the image."""
+    name, description, uses_gpu = "fake", "test model", False
+
+    def load(self):
+        pass
+
+    def predict(self, rgb, prompts):
+        h, w = rgb.shape[:2]
+        m = np.zeros((h, w), bool)
+        m[h // 3:2 * h // 3, w // 3:2 * w // 3] = True
+        return [_models.Detection(p, 0.9, [w / 3, h / 3, 2 * w / 3, 2 * h / 3], m) for p in prompts]
+
+
+_models.MODELS["fake"] = _FakeBoxes()
+
+
+def _zip(files, request):
+    buf = _io.BytesIO()
+    with _zipfile.ZipFile(buf, "w") as z:
+        for n, b in files.items():
+            z.writestr(n, b)
+        z.writestr("request.json", _json.dumps(request))
+    return buf.getvalue()
+
+
+def test_wire_roundtrip_is_small_and_exact_to_1mm():
+    f = _render(StationCalib().top["left"])
+    files = wire.encode(f)
+    back = wire.decode(files)["top"]
+    assert sum(map(len, files.values())) < len(f.to_npz()) / 4
+    ok = np.isfinite(f.depth_m) & (f.depth_m > 0)
+    assert np.nanmax(np.abs(back.depth_m[ok] - f.depth_m[ok])) <= 0.0006
+    assert back.K == f.K
+
+
+def test_compact_frames_give_the_same_poses_as_raw():
+    f = _render(StationCalib().top["left"])
+    raw = client.post("/perceive_views", content=_zip({"top.npz": f.to_npz()}, {"model": "depth"})).json()
+    small = client.post("/perceive_views", content=_zip(wire.encode(f), {"model": "depth"})).json()
+    a = sorted(o["pos_m"] for o in raw["objects"])
+    b = sorted(o["pos_m"] for o in small["objects"])
+    assert len(a) == len(b) == len(BOXES)
+    assert np.allclose(a, b, atol=0.003)
+
+
+def test_switching_models_and_rerun():
+    f = _render(StationCalib().top["left"])
+    assert client.post("/settings", json={"model": "fake", "prompts": "box, cup"}).json()["model"] == "fake"
+    r = client.post("/perceive_views", content=_zip(wire.encode(f), {})).json()  # page's choice
+    assert r["model"] == "fake" and r["prompts"] == ["box", "cup"]
+    assert [d["label"] for d in r["detections_2d"]["top"]] == ["box", "cup"]
+    client.post("/settings", json={"model": "depth"})
+    again = client.post("/rerun").json()
+    assert again["model"] == "depth" and again["seq"] == r["seq"] + 1
+    assert len(again["objects"]) == len(BOXES)
+    assert client.post("/settings", json={"model": "nope"}).status_code == 400
+
+
+def test_colour_only_frames_get_2d_masks_and_images():
+    buf = _io.BytesIO()
+    _Image.new("RGB", (640, 360), (200, 200, 200)).save(buf, "JPEG")
+    r = client.post("/perceive_views", content=_zip({"left.jpg": buf.getvalue()},
+                                                     {"model": "fake", "prompts": ["apple"]})).json()
+    assert r["mode"] == "2d" and r["detections_2d"]["left"][0]["label"] == "apple"
+    assert "left" in r["skipped"]
+    for kind in ("input", "depth", "output"):
+        img = client.get(f"/latest/left/{kind}.jpg")
+        assert img.status_code == 200 and img.content[:2] == b"\xff\xd8"
+    assert "robohack perception" in client.get("/").text
+    names = [m["name"] for m in client.get("/models").json()["models"]]
+    assert {"depth", "gdino-sam2", "sam3", "fake"} <= set(names)
+
+
+def test_unavailable_model_falls_back_to_depth_with_a_note():
+    class Broken(_FakeBoxes):
+        name = "broken"
+
+        def load(self):
+            raise ImportError("no torch here")
+    _models.MODELS["broken"] = Broken()
+    f = _render(StationCalib().top["left"])
+    r = client.post("/perceive_views", content=_zip(wire.encode(f), {"model": "broken", "prompts": ["x"]})).json()
+    assert r["model"] == "depth" and "no torch here" in r["model_error"]
+    assert len(r["objects"]) == len(BOXES)
+
+
+def test_detector_labels_map_back_to_prompts():
+    m = _models.match_prompt
+    prompts = ["red cube", "orange block", "yellow block"]
+    assert m("orange block yellow block", prompts) == "orange block"
+    assert m("red cube", prompts) == "red cube"
+    assert m("cube", prompts) == "red cube"
+    assert m("table", prompts) == "table"

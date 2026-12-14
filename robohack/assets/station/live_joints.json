@@ -1,0 +1,18 @@
+{
+ "schema_version": 1,
+ "note": "Order of the 12 live joints each source reports, in the camera calibration's arm naming (left = +y side of the base frame). Verify with: python -m robohack.pose.check_arms",
+ "sources": {
+  "teleop_bridge": {
+   "url": "http://127.0.0.1:18113/status",
+   "key": "joints_rad",
+   "order": "right,left",
+   "verified": "2026-12-13: with this order the FK skeletons land on both arms in the top image, and the predicted wrist views match (left wrist camera facing the room, right one across the table). Reported as-is (left,right) they miss by ~130 px."
+  },
+  "operator_console": {
+   "url": "http://127.0.0.1:18096/api/status",
+   "key": "joints",
+   "order": "left,right",
+   "verified": "not verified (console was not running)"
+  }
+ }
+}
