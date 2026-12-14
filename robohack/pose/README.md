@@ -130,6 +130,37 @@ Measured 2026-12-13:
   moves it over 15 mm from the depth box (a really tilted object is flagged too: check by eye). Likely fixes: the wrist D405s with depth (objects fill
   far more of the image), true sizes or meshes per object instead of measured boxes.
 
+## Trajectory planning (plans only)
+
+`robohack/plan/planner.py` plans a pick-and-place from the perceived scene; the demo page's
+"Plan a pick-and-place" panel and `POST /plan?source=live|replay {"object_id", "target_xy"?, "arm"?}`
+call it. **Nothing is sent to the robot.**
+
+- Steps: start, above the object, grasp, lift, above the target, place, retreat. Lowering,
+  lifting and retreat are straight vertical lines; the moves between them are in joint space.
+- IK on the station's MuJoCo model with joint limits. The gripper points down, or leans out
+  20-35 deg when the target is past a straight-down reach (~0.5 m from the arm's base). The
+  fingers are turned to the object's yaw with the last wrist joint.
+- Timing and spacing follow the station's own limits in `safety.json` (0.35 rad/s, 0.06 rad
+  between waypoints, 600 waypoints).
+- Every sample is checked: table, other objects, other arm (held still), joint limits, and
+  the teleop guard's workspace box.
+- Default target: the free spot. If that is out of reach for the arm, it is moved towards
+  the arm in 3 cm steps, keeping clear of other objects.
+- Arm: the nearer one first, then the other.
+
+Measured 2026-12-13: replay, 6 of 6 objects planned (0.2-0.8 s each, ~20-23 s motions);
+live, 2 of 16 (cluttered table: the rest out of reach, no clear spot in reach, or a path
+too close to another object).
+
+Before anyone executes these plans:
+- The teleop guard keeps the gripper 10 cm above its table, so it refuses every grasp.
+- The cameras see the table at z ~ 0.00 m in the left arm's base frame; the robot model and
+  safety file say -0.16 m. Plans use the table the cameras see. If the model is right, the
+  calibration is 16 cm off in height and live plans are wrong by that much.
+- Which way the fingers close relative to the gripper frame is not verified; the planner
+  tries all four 90-deg turns.
+
 ## Live joints: arm naming (resolved 2026-12-13)
 
 The teleop bridge (`/status` `joints_rad`) reports the arms in the **opposite order** to the

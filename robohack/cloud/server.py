@@ -526,6 +526,37 @@ async def dataset_export():
     return Response(data, media_type="application/zip", headers=headers)
 
 
+_PLANNER = None
+
+
+@app.post("/plan")
+async def plan_route(request: Request, source: str = "live"):
+    """Plan a pick-and-place for one object of the channel's latest scene: body
+    {"object_id": int, "target_xy": [x, y] (default: the free spot), "arm": "auto"|"left"|"right"}.
+    Plans only: nothing is sent to the robot."""
+    global _PLANNER
+    raw = await request.body()
+    body = json.loads(raw) if raw.strip() else {}
+    with _last_lock:
+        slot = _slot(source)
+        res, req = slot["result"], slot["request"] or {}
+    if not res or not res.get("objects"):
+        raise HTTPException(404, f"no 3D objects on channel {source!r} yet")
+    if req.get("joints") is None:
+        raise HTTPException(422, "this channel's frames came without joint angles; planning needs them")
+    if "object_id" not in body:
+        raise HTTPException(400, "object_id is required")
+    if _PLANNER is None:
+        from robohack.plan.planner import Planner
+        _PLANNER = Planner(CALIB)
+
+    def run():
+        p = _PLANNER.plan_pick_place(res, req["joints"], int(body["object_id"]), body.get("target_xy"),
+                                     body.get("arm", "auto"), frame_arm=req.get("arm", "left"))
+        return {**p.as_dict(), "object_id": int(body["object_id"]), "source": source, "seq": res.get("seq")}
+    return await run_in_threadpool(run)
+
+
 @app.get("/latest/scene3d")
 def latest_scene3d(source: str = "live"):
     with _last_lock:

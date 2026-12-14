@@ -86,6 +86,16 @@
       <tbody id="objects"></tbody></table>
       <p id="notes" class="muted"></p>
     </section>
+    <section class="cam" id="plan-box">
+      <h2>Plan a pick-and-place <small>plans and shows a path only: nothing is sent to the robot</small></h2>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+        <label>object <select id="plan-obj"></select></label>
+        <label>arm <select id="plan-arm"><option value="auto">auto</option><option value="left">left</option><option value="right">right</option></select></label>
+        <label>put it at <input id="plan-target" style="width:110px" placeholder="free spot"></label>
+        <button class="primary" id="plan-btn">Plan</button> <button id="play-btn" disabled>Play in 3D</button>
+      </div>
+      <div id="plan-out" class="muted">Pick an object and press Plan. The path is drawn in the 3D view (green = feasible, orange = not), and Play moves the arm along it.</div>
+    </section>
     <section class="cam">
       <h2>Time per stage</h2>
       <table><tbody id="timing"></tbody></table>
@@ -212,6 +222,41 @@ document.getElementById('v3truth').onchange = () => update3d(true);
 document.getElementById('source').addEventListener('change', () => update3d(true));
 window.addEventListener('pose-rerun', () => update3d(true));
 setInterval(update3d, 700); update3d(true);
+
+// --- planned path: its own group, kept across scene updates until the next plan
+const planGroup = new THREE.Group(); scene.add(planGroup);
+let planArm = null, planChains = [], playT0 = null;
+function armLine(points, color, opacity) {
+  const g = new THREE.BufferGeometry().setFromPoints(points.map(p => new THREE.Vector3(...p)));
+  return new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity, linewidth: 2 }));
+}
+window.addEventListener('pose-plan', e => {
+  const p = e.detail;
+  planGroup.clear(); planArm = null; playT0 = null; planChains = p.arm_chains || [];
+  if (p.tcp && p.tcp.length > 1) planGroup.add(armLine(p.tcp, p.feasible ? 0x34d399 : 0xf59e0b, 1));
+  (p.waypoints || []).forEach(w => {
+    const i = p.t.findIndex(t => t >= w.t - 1e-6); const at = p.tcp[i >= 0 ? i : p.tcp.length - 1];
+    if (!at) return;
+    const s = new THREE.Mesh(new THREE.SphereGeometry(0.008), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    s.position.set(...at); planGroup.add(s);
+    const l = label(w.name, '#d1d5db'); l.position.set(at[0], at[1], at[2] + 0.025); planGroup.add(l);
+  });
+  if (planChains.length) {
+    planGroup.add(armLine(planChains[0].points, 0x9ca3af, 0.5));  // where the arm starts
+    planArm = armLine(planChains[0].points, 0x34d399, 1); planGroup.add(planArm);
+  }
+  renderer.render(scene, camera);
+});
+window.addEventListener('pose-plan-play', () => { if (planChains.length) playT0 = performance.now(); });
+window.addEventListener('pose-plan-clear', () => { planGroup.clear(); planArm = null; planChains = []; renderer.render(scene, camera); });
+setInterval(() => {  // play: step through the arm poses at 4x real time
+  if (playT0 === null || !planArm) return;
+  const t = (performance.now() - playT0) / 1000 * 4, last = planChains[planChains.length - 1];
+  const c = planChains.find(c => c.t >= t) || last;
+  planArm.geometry.setFromPoints(c.points.map(p => new THREE.Vector3(...p)));
+  if (c === last) playT0 = null;
+  renderer.render(scene, camera);
+}, 50);
 </script>
 <script>
 const $ = s => document.querySelector(s);
@@ -383,6 +428,7 @@ function truthErr(o, truth) {
 }
 
 function render(r) {
+  fillPlanObjects(r);
   const cams = $('#cams');
   if (cams.dataset.views !== r.views.join()) {  // rebuild only when the set of cameras changes
     cams.innerHTML = r.views.map(camBlock).join('');
@@ -414,6 +460,35 @@ function render(r) {
 }
 
 let pollFails = 0;
+function fillPlanObjects(r) {
+  const sel = $('#plan-obj'), keep = sel.value;
+  const opts = (r.objects || []).map(o => `<option value="${o.id}">${o.id} ${o.label}</option>`).join('');
+  if (sel.dataset.opts !== opts) { sel.innerHTML = opts; sel.dataset.opts = opts; if (keep) sel.value = keep; }
+}
+$('#plan-btn').onclick = async () => {
+  const id = parseInt($('#plan-obj').value), tgt = $('#plan-target').value.trim();
+  if (isNaN(id)) return;
+  const body = {object_id: id, arm: $('#plan-arm').value};
+  if (tgt) body.target_xy = tgt.split(/[ ,]+/).map(Number).slice(0, 2);
+  $('#plan-btn').disabled = true; $('#plan-out').textContent = 'planning…';
+  try {
+    const p = await j('/plan?source=' + source(), {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const c = p.min_clearance_m || {}, cm = v => v == null ? '–' : (v * 100).toFixed(1) + ' cm';
+    $('#plan-out').innerHTML =
+      `<b style="color:${p.feasible ? '#34d399' : '#f59e0b'}">${p.feasible ? 'Feasible' : 'Not feasible'}</b> · ${p.arm} arm · ` +
+      (p.t.length ? `${p.t[p.t.length - 1].toFixed(1)} s at the station's speed limit · ` : '') + `planned in ${p.ms} ms` +
+      (p.t.length ? `<br>closest: table ${cm(c.table)}, other objects ${cm(c.objects)}, other arm ${cm(c.other_arm)}` : '') +
+      (p.reasons.length ? `<br><span class="err">${p.reasons.join('<br>')}</span>` : '') +
+      (p.warnings.length ? `<br><span class="muted">${p.warnings.join('<br>')}</span>` : '') +
+      (p.waypoints.length ? `<br>steps: ${p.waypoints.map(w => `${w.name} (${w.t}s)`).join(' → ')}` : '');
+    $('#play-btn').disabled = !p.arm_chains.length;
+    window.dispatchEvent(new CustomEvent('pose-plan', {detail: p}));
+  } catch (e) { $('#plan-out').innerHTML = `<span class="err">${e.message}</span>`; }
+  $('#plan-btn').disabled = false;
+};
+$('#play-btn').onclick = () => window.dispatchEvent(new Event('pose-plan-play'));
+$('#source').addEventListener('change', () => { $('#plan-out').textContent = 'Pick an object and press Plan.'; $('#play-btn').disabled = true; window.dispatchEvent(new Event('pose-plan-clear')); });
+
 async function poll() {
   try {
     const l = await j('/latest?source=' + source());

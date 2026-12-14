@@ -300,3 +300,19 @@ def test_scene_delta_ignores_renames_and_catches_real_changes():
     text, changed = scene_delta(added, prev)
     assert changed and "screwdriver appeared" in text
     assert scene_delta(prev, prev, [0.0] * 12, [0.0] * 11 + [0.1])[1] is True  # 5.7 deg joint move
+
+
+def test_plan_route_plans_from_the_latest_replay_scene():
+    from robohack.cloud import server
+    from robohack.pose import replay
+
+    frames, joints, _ = replay.frames(("top",), t=0.0, calib=server.CALIB)
+    server._run(frames, {"arm": "left", "joints": joints, "mask_arms": False, "model": "depth", "source": "plan-test"})
+    objs = client.get("/latest?source=plan-test").json()["result"]["objects"]
+    r = client.post("/plan?source=plan-test", json={"object_id": objs[0]["id"]})
+    assert r.status_code == 200
+    p = r.json()
+    assert set(p) >= {"feasible", "arm", "waypoints", "t", "q", "tcp", "arm_chains", "reasons", "warnings"}
+    assert p["feasible"] or p["reasons"]
+    assert client.post("/plan?source=plan-test", json={}).status_code == 400
+    assert client.post("/plan?source=nothing-here", json={"object_id": 1}).status_code == 404
