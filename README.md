@@ -2,6 +2,8 @@
 
 Track 2 industrial tasks on the bimanual YAM station.
 
+- [Teleop data collection](teleop/README.md): STAR102 leaders → YAM followers, with camera and state logging.
+
 ## Live station viewer (read-only)
 
 A local web page that shows the station's four cameras, colorized depth, joint

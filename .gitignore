@@ -2,3 +2,5 @@
 __pycache__/
 data/
 *.npz
+teleop/episodes/
+teleop/episodes_smooth/
