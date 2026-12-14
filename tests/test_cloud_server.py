@@ -316,3 +316,14 @@ def test_plan_route_plans_from_the_latest_replay_scene():
     assert p["feasible"] or p["reasons"]
     assert client.post("/plan?source=plan-test", json={}).status_code == 400
     assert client.post("/plan?source=nothing-here", json={"object_id": 1}).status_code == 404
+
+
+def test_public_latest_is_read_only_and_has_no_paths():
+    from robohack.cloud import server
+
+    before = server._active_source
+    r = client.get("/public/latest?source=replay")
+    assert r.status_code == 200 and server._active_source == before
+    body = r.text
+    assert "/home/" not in body and "settings" not in r.json() and "dataset" not in r.json()
+    assert client.get("/public/latest?source=other").status_code == 404

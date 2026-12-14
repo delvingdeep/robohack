@@ -574,6 +574,25 @@ def latest_cloud(source: str = "live"):
     return Response(cloud, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
+@app.get("/public/latest")
+def public_latest(source: str = "live"):
+    """Read-only view for the public page (the live.* proxy passes only /public/* and the
+    /latest/ 3D and image routes): no settings, dataset or file paths, and it does not change
+    which channel the collector follows, as /latest does."""
+    if source not in ("live", "replay"):
+        raise HTTPException(404, "unknown source")
+    with _last_lock:
+        slot = _slot(source)
+        res, stream, seq = slot["result"], slot["stream"], slot["seq"]
+    keep = ("phase", "summary", "arms_and_human", "changes", "risks_or_limits", "next_step", "data_tags",
+            "delta_3d", "model", "updated_at")
+    return {"seq": seq, "source": source, "result": res,
+            "stream": {k: v for k, v in (stream or {}).items() if k in keep} or None,
+            "models": {"image": _settings.get("model"), "pose6d": _settings.get("pose6d"),
+                       "stream": _settings.get("vlm_model") if _settings.get("vlm_mode") != "off" else None},
+            "sources": {k: v["seq"] for k, v in _SOURCES.items() if k in ("live", "replay") and v["result"] is not None}}
+
+
 @app.get("/latest/{cam}/{kind}.jpg")
 def latest_image(cam: str, kind: str, source: str = "live"):
     with _last_lock:
