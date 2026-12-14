@@ -9,6 +9,8 @@ here runs **on the station's Jetson**.
 | Path | Purpose |
 |---|---|
 | `collect_episode.sh` | Records one episode: leader → follower control plus camera and state logging |
+| `collect_episode_smooth.sh` | Smooth variant of `collect_episode.sh`: needs the smooth bridge, uses the cameras-only logger, saves to `episodes_smooth/` |
+| `camera_logger.py` | Cameras-only logger (never calls the bridge), used by the smooth variant |
 | `start_bridge.sh` | (Re)starts the bridge: `smooth` (leader read ~40–50 Hz) or `normal` (stock ~20 Hz). Refuses while the arms are powered |
 | `smooth/sitecustomize.py` | Smooth-mode startup hook: shortens the leader reader's wait between reads. No station files are changed |
 | `tools/quiet_station.sh` | Pauses or resumes the HD video stream and observer camera to free CPU |
@@ -103,7 +105,15 @@ staircase. Smooth mode reads the leaders back to back (~40–50 Hz):
    If it says the leaders aren't being read, replug both leader USB cables and rerun.
 3. Optional, frees ~1.3 CPU cores: `tools/quiet_station.sh stop` (`start` to resume).
 
-`./start_bridge.sh normal` goes back to stock behavior. Episodes recorded in different modes move
+Then record with the smooth variant, which saves to `episodes_smooth/` so the data stays
+separate:
+
+```bash
+./collect_episode_smooth.sh "press the red button" 20 10
+```
+
+It refuses to run unless the bridge is the smooth one. `./start_bridge.sh normal` goes back to
+stock behavior (use `collect_episode.sh` then). Episodes recorded in different modes move
 differently; keep one mode per dataset if you can.
 
 ## Collect an episode
