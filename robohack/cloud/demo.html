@@ -118,7 +118,7 @@ function cameraMarker(T, name) {
   return [g, l];
 }
 
-let shownSeq = -1, busy = false;
+let shownSeq = -1, busy = false, framedFor = null;
 async function update3d(force) {
   if (busy || (!force && !document.getElementById('v3follow').checked)) return;
   busy = true;
@@ -135,11 +135,21 @@ async function update3d(force) {
       return;
     }
     const buf = await (await fetch(`/latest/cloud.bin?source=${src}&s=${sc.seq}`)).arrayBuffer();
-    const n = sc.points, xyz = new Float32Array(buf, 0, n * 3), rgb = new Uint8Array(buf, n * 12, n * 3);
+    const n = Math.floor(buf.byteLength / 15), xyz = new Float32Array(buf, 0, n * 3), rgb = new Uint8Array(buf, n * 12, n * 3);
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(xyz, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(rgb, 3, true));
     dynamic.add(new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.004, vertexColors: true })));
+    if (framedFor !== src) {  // first scene on this channel: look at it from above the arm base
+      geo.computeBoundingBox();  // frame the objects if any, else the whole cloud
+      const pts = sc.objects.length ? sc.objects.map(o => new THREE.Vector3(...o.pos_m)) : null;
+      const bb = pts ? new THREE.Box3().setFromPoints(pts) : geo.boundingBox;
+      const c = bb.getCenter(new THREE.Vector3()), size = bb.getSize(new THREE.Vector3());
+      const r = Math.max(size.x, size.y) + 0.35;
+      controls.target.copy(c);
+      camera.position.set(c.x - 0.9 * r, c.y + 0.35 * r, c.z + 0.9 * r);
+      controls.update(); framedFor = src;
+    }
     sc.cameras.forEach(c => dynamic.add(...cameraMarker(c.T, c.name)));
     sc.objects.forEach((o, i) => {
       const col = COLORS[i % COLORS.length], b = boxLines(o.size_m, col, false);
@@ -167,6 +177,7 @@ async function update3d(force) {
     }
     info.textContent = `${n.toLocaleString()} points from ${sc.cameras.map(c => c.name).join(', ')} · ${sc.objects.length} objects` +
       (sc.truth ? ' · dashed white = true pose' : '') + ' · red ring = free spot';
+    renderer.render(scene, camera);  // draw now, even if the animation loop is paused (hidden tab)
   } finally { busy = false; }
 }
 document.getElementById('v3truth').onchange = () => update3d(true);

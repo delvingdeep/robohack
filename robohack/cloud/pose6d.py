@@ -68,16 +68,17 @@ def canonical_box_rotation(R: np.ndarray, ref: np.ndarray, size: np.ndarray, tol
     return max((R @ S for S in syms), key=lambda Rs: np.trace(Rs.T @ ref))
 
 
-MIN_PX, MAX_MOVE_MM = 40, 15.0
+MAX_TILT_DEG, MAX_MOVE_MM = 10.0, 15.0
 
 
-def _check(d: dict, p: np.ndarray) -> str:
-    """'ok', or why this 6D result should not be trusted over the depth box (live tests on
-    2026-12-13: objects under ~40 px in the image, or fits that move the box by more than
-    ~15 mm, were wrongly tilted by 15-35 deg)."""
+def _check(d: dict, p: np.ndarray, tilt_deg: float) -> str:
+    """'ok', or why this 6D result should not be trusted over the depth box. Live tests on
+    2026-12-13 (top camera, objects 10-60 px wide): wrong fits tilted upright objects by
+    10-35 deg and/or moved them more than 15 mm, while correct fits (replay) stayed within
+    ~1 deg and ~3 mm. A genuinely tilted object is flagged too: check it by eye."""
     why = []
-    if d["bbox_px"][2] - d["bbox_px"][0] < MIN_PX and d["bbox_px"][3] - d["bbox_px"][1] < MIN_PX:
-        why.append(f"under {MIN_PX} px in the image")
+    if tilt_deg > MAX_TILT_DEG:
+        why.append(f"tilted over {MAX_TILT_DEG:.0f} deg")
     if np.linalg.norm(p - np.asarray(d["pos_m"])) * 1e3 > MAX_MOVE_MM:
         why.append(f"moved over {MAX_MOVE_MM:.0f} mm from the depth box")
     return "ok" if not why else "unsure: " + ", ".join(why)
@@ -152,7 +153,7 @@ def add_6d(out: dict, frames: list, scene, T_base_cam_of, mode: str = "refine",
             "R": R.round(5).tolist(), "tilt_deg": round(_tilt_deg(R), 1),
             "shape": "mesh" if mesh_for(d["label"]) else "box",
             "moved_mm": round(float(np.linalg.norm(p - np.asarray(d["pos_m"]))) * 1e3, 1),
-            "check": _check(d, p),
+            "check": _check(d, p, _tilt_deg(R)),
             "turned_deg": round(float(np.degrees(np.arccos(np.clip(
                 (np.trace(R.T @ o.T_base_obj[:3, :3]) - 1) / 2, -1, 1)))), 1),
         }

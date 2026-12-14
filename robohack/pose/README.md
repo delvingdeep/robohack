@@ -126,8 +126,8 @@ Measured 2026-12-13:
 - Live, top camera only: **not reliable yet**. Upright cubes came out tilted 15-35 deg. The
   objects are only 10-60 px wide from ~0.9 m, and boxes measured from depth are often
   wrong (touching cubes or shadows merged), so the fitted shape doesn't match the object.
-  Results are flagged `check: "unsure: ..."` when the object is under 40 px or the fit moved
-  more than 15 mm from the depth box. Likely fixes: the wrist D405s with depth (objects fill
+  Results are flagged `check: "unsure: ..."` when the fit tilts the object over 10 deg or
+  moves it over 15 mm from the depth box (a really tilted object is flagged too: check by eye). Likely fixes: the wrist D405s with depth (objects fill
   far more of the image), true sizes or meshes per object instead of measured boxes.
 
 ## Live joints: arm naming (resolved 2026-12-13)
